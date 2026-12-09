@@ -50,9 +50,10 @@ FLAG_KO: dict[str, str] = {
 }
 
 EXECUTION_MODE_KO: dict[str, str] = {
-    "offline_rule_based": "규칙 기반 자동 분석(오프라인)",
-    "online_anthropic": "Claude AI 실시간 분석",
-    "online_gemini": "Gemini AI 실시간 분석",
+    "online_nvidia_nim": "NVIDIA NIM (Live AI)",
+    "offline_rule_based": "오프라인 규칙 엔진 (데모 모드)",
+    "online_anthropic": "Anthropic Claude (Live AI)",
+    "online_gemini": "Google Gemini (Live AI)",
 }
 
 _ALL_ENTITY_KO: dict[str, str] = {

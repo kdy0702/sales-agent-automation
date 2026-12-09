@@ -101,6 +101,7 @@ def test_offline_fallback_generates_valid_grounded_strategy_plan(
 def test_dual_mode_auto_fallback_without_api_keys(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
@@ -112,6 +113,91 @@ def test_dual_mode_auto_fallback_without_api_keys(
     )
 
     assert plan.execution_mode == "offline_rule_based"
+    assert plan.engine_mode == "오프라인 규칙 엔진 (데모 모드)"
+    assert plan.overall_grounding_verified is True
+
+
+def test_nvidia_nim_mocked_success_sets_live_engine_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    summary = _load_real_summary()
+    tables_rec = next(
+        s for s in summary["by_sub_category"] if s["sub_category"] == "Tables"
+    )
+    mock_payload = {
+        "overall_grounding_verified": False,
+        "verified_count": 0,
+        "total_strategies": 1,
+        "executive_diagnosis": (
+            f"가구 > 테이블 매출액 ${tables_rec['sales']:,.2f}, "
+            f"영업이익 -${abs(tables_rec['profit']):,.2f} 집중 개선이 필요합니다."
+        ),
+        "strategies": [
+            {
+                "priority": 1,
+                "target_segment": "가구 > 테이블 (전체 기간 세부 품목)",
+                "issue_type": "Margin Erosion",
+                "root_cause": (
+                    f"매출액 ${tables_rec['sales']:,.2f}, 평균 할인율 "
+                    f"{tables_rec['avg_discount_pct']}%로 영업이익 "
+                    f"-${abs(tables_rec['profit']):,.2f} 적자 발생"
+                ),
+                "action_plan": {
+                    "actions": ["테이블 평균 할인율 상한 10% 적용"],
+                    "recommended_discount_cap_pct": 10.0,
+                    "owner": "가구 상품기획팀",
+                    "expected_sales_recovery": 10000.0,
+                    "expected_profit_recovery": 20000.0,
+                    "expected_impact_summary": "할인 통제 시 적자 해소 기대",
+                },
+                "cited_metrics": {
+                    "sales": tables_rec["sales"],
+                    "profit": tables_rec["profit"],
+                    "profit_margin_pct": tables_rec["profit_margin_pct"],
+                    "avg_discount_pct": tables_rec["avg_discount_pct"],
+                    "category": "Furniture",
+                    "sub_category": "Tables",
+                },
+            }
+        ],
+    }
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-key")
+    monkeypatch.setattr(
+        "src.agent._call_nvidia_nim_api",
+        lambda prompt, api_key: (mock_payload, "nvidia/nemotron-3.5-lightning-30b-a3b"),
+    )
+
+    plan = generate_strategy_plan(
+        summary=summary,
+        output_path=tmp_path / "nvidia_live_plan.json",
+        offline=False,
+    )
+    assert plan.execution_mode == "online_nvidia_nim"
+    assert plan.engine_mode == "NVIDIA NIM (Live AI)"
+    assert plan.model_name == "nvidia/nemotron-3.5-lightning-30b-a3b"
+    assert plan.overall_grounding_verified is True
+
+
+def test_nvidia_nim_timeout_or_error_falls_back_safely_to_offline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-key")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    def _raise_timeout(prompt: str, api_key: str):
+        raise TimeoutError("NVIDIA NIM 25s timeout")
+
+    monkeypatch.setattr("src.agent._call_nvidia_nim_api", _raise_timeout)
+
+    plan = generate_strategy_plan(
+        summary=REAL_SUMMARY_PATH,
+        output_path=tmp_path / "nvidia_fallback_plan.json",
+        offline=False,
+    )
+    assert plan.execution_mode == "offline_rule_based"
+    assert plan.engine_mode == "오프라인 규칙 엔진 (데모 모드)"
     assert plan.overall_grounding_verified is True
 
 

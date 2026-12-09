@@ -21,7 +21,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.agent import StrategyPlan, generate_strategy_plan
+from src.agent import StrategyPlan, generate_strategy_plan, get_api_key
 from src.analytics import analyze_sales
 from src.ingestion import (
     MissingRequiredColumnsError,
@@ -267,6 +267,8 @@ def _inject_custom_css() -> None:
           .pill-erosion{ background: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; }
           .pill-mom    { background: #F5F3FF; color: #6D28D9; border: 1px solid #DDD6FE; }
           .pill-ok     { background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; }
+          .pill-live   { background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; }
+          .pill-demo   { background: #F1F5F9; color: #334155; border: 1px solid #CBD5E1; }
           .strategy-card {
             background: #FFFFFF;
             border: 1px solid #E2E8F0;
@@ -1075,7 +1077,9 @@ def main() -> None:
         )
         st.subheader("AI 전략 · 보고서 실행")
         has_api_key = bool(
-            os.getenv("ANTHROPIC_API_KEY") or os.getenv("GEMINI_API_KEY")
+            get_api_key("NVIDIA_API_KEY")
+            or get_api_key("ANTHROPIC_API_KEY")
+            or get_api_key("GEMINI_API_KEY")
         )
         force_offline = st.checkbox(
             "규칙 기반 오프라인 모드 사용",
@@ -1421,18 +1425,37 @@ def main() -> None:
         st.dataframe(table_df, use_container_width=True, hide_index=True)
 
     with tab3:
-        mode_ko = ko_execution_mode(strategy_plan.execution_mode)
+        engine_label = strategy_plan.engine_mode or ko_execution_mode(
+            strategy_plan.execution_mode
+        )
+        is_live_ai = strategy_plan.execution_mode != "offline_rule_based"
+        engine_pill = (
+            f"<span class='pill pill-live'>⚡ {html.escape(engine_label)}</span>"
+            if is_live_ai
+            else f"<span class='pill pill-demo'>⚙️ {html.escape(engine_label)}</span>"
+        )
+        model_info = (
+            f" · <strong>모델:</strong> <code>{html.escape(strategy_plan.model_name)}</code>"
+            if strategy_plan.model_name
+            else ""
+        )
         if strategy_plan.overall_grounding_verified:
             st.markdown(
                 f"<div class='status-strip' style='border-left-color:#059669;background:#ECFDF5;'>"
+                f"{engine_pill}"
                 f"<span class='pill pill-ok'>수치 근거 검증 완료 ({strategy_plan.verified_count}/{strategy_plan.total_strategies})</span> "
-                f"<strong>분석 방식:</strong> {html.escape(mode_ko)} · 모든 수치가 파이썬 정밀 집계 결과와 일치합니다."
+                f"모든 수치가 파이썬 정밀 집계 결과와 일치합니다.{model_info}"
                 "</div>",
                 unsafe_allow_html=True,
             )
         else:
-            st.warning(
-                f"일부 전략의 수치 근거 검증이 필요합니다 ({strategy_plan.verified_count}/{strategy_plan.total_strategies})."
+            st.markdown(
+                f"<div class='status-strip' style='border-left-color:#D97706;background:#FFFBEB;'>"
+                f"{engine_pill}"
+                f"<span class='pill pill-miss'>수치 근거 확인 ({strategy_plan.verified_count}/{strategy_plan.total_strategies})</span> "
+                f"일부 전략의 수치 근거 재검증이 필요합니다.{model_info}"
+                "</div>",
+                unsafe_allow_html=True,
             )
 
         st.markdown(

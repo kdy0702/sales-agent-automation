@@ -21,7 +21,26 @@ from src.localization import (
 )
 
 IssueType = Literal["Target Miss", "Margin Erosion", "MoM Drop"]
-ExecutionMode = Literal["online_anthropic", "online_gemini", "offline_rule_based"]
+ExecutionMode = Literal[
+    "online_nvidia_nim",
+    "online_anthropic",
+    "online_gemini",
+    "offline_rule_based",
+]
+
+NVIDIA_NIM_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
+NVIDIA_DEFAULT_MODEL: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+NVIDIA_FALLBACK_MODELS: tuple[str, ...] = (
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "meta/llama-3.3-70b-instruct",
+    "qwen/qwen2.5-72b-instruct",
+)
+NVIDIA_TIMEOUT_SECONDS: float = 25.0
+
+ENGINE_MODE_NVIDIA = "NVIDIA NIM (Live AI)"
+ENGINE_MODE_OFFLINE = "오프라인 규칙 엔진 (데모 모드)"
+ENGINE_MODE_ANTHROPIC = "Anthropic Claude (Live AI)"
+ENGINE_MODE_GEMINI = "Google Gemini (Live AI)"
 
 POLICY_CONSTANTS: set[float] = {0.0, 5.0, 15.0, -15.0, 20.0, 80.0, 100.0}
 NUMERIC_FIELDS: tuple[str, ...] = (
@@ -33,6 +52,44 @@ NUMERIC_FIELDS: tuple[str, ...] = (
     "achievement_rate_pct",
     "mom_growth_pct",
 )
+
+
+def _load_dotenv_once() -> None:
+    """Populate os.environ from project-root .env without overriding existing vars."""
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    if not env_path.exists():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+    except OSError:
+        pass
+
+
+_load_dotenv_once()
+
+
+def get_api_key(env_name: str) -> str:
+    """Resolve API key from environment variables or Streamlit secrets safely."""
+    val = os.getenv(env_name, "").strip()
+    if val:
+        return val
+    try:
+        import streamlit as st
+
+        secret_val = st.secrets.get(env_name)
+        if secret_val:
+            return str(secret_val).strip()
+    except Exception:
+        pass
+    return ""
 
 
 class ActionPlan(BaseModel):
@@ -80,6 +137,8 @@ class StrategyPlan(BaseModel):
 
     generated_at: str
     execution_mode: ExecutionMode
+    engine_mode: str = ENGINE_MODE_OFFLINE
+    model_name: Optional[str] = None
     prompt_version: str = "v3"
     source_summary_path: str
     overall_grounding_verified: bool
@@ -368,6 +427,58 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
         if start != -1 and end != -1 and end > start:
             text = text[start : end + 1]
     return json.loads(text)
+
+
+def _call_nvidia_nim_api(
+    prompt: str,
+    api_key: str,
+    timeout: float = NVIDIA_TIMEOUT_SECONDS,
+) -> tuple[dict[str, Any], str]:
+    """Call NVIDIA NIM OpenAI-compatible endpoint with model fallback and timeout."""
+    from openai import OpenAI
+
+    client = OpenAI(
+        base_url=NVIDIA_NIM_BASE_URL,
+        api_key=api_key,
+        timeout=timeout,
+        max_retries=0,
+    )
+
+    preferred = os.getenv("NVIDIA_MODEL", "").strip()
+    candidates: list[str] = []
+    for cand in (preferred, *NVIDIA_FALLBACK_MODELS):
+        if cand and cand not in candidates:
+            candidates.append(cand)
+
+    last_error: Exception | None = None
+    for model_id in candidates:
+        try:
+            completion = client.chat.completions.create(
+                model=model_id,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "당신은 한국어 B2B/리테일 영업성과 분석 수석 컨설턴트입니다. "
+                            "반드시 한국어로 자연스럽게 작성하고, 입력 JSON에 있는 수치만 인용하며 "
+                            "요청된 순수 JSON 스키마만 출력하세요."
+                        ),
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.1,
+                max_tokens=3000,
+                timeout=timeout,
+            )
+            content = completion.choices[0].message.content or ""
+            return _extract_json_object(content), model_id
+        except Exception as exc:
+            last_error = exc
+            continue
+
+    raise RuntimeError(
+        f"All NVIDIA NIM models failed ({candidates}): {last_error}"
+    )
 
 
 def _call_anthropic_api(prompt: str, api_key: str) -> dict[str, Any]:
@@ -716,6 +827,8 @@ def _generate_offline_strategies(
     return StrategyPlan(
         generated_at=datetime.now(timezone.utc).isoformat(),
         execution_mode="offline_rule_based",
+        engine_mode=ENGINE_MODE_OFFLINE,
+        model_name=None,
         prompt_version="v3",
         source_summary_path=source_summary_path,
         overall_grounding_verified=False,
@@ -731,19 +844,22 @@ def generate_strategy_plan(
     output_path: str | Path | None = "outputs/strategy_plan.json",
     offline: bool = False,
 ) -> StrategyPlan:
-    """Generate and grounding-verify M3 sales strategy plan (online or offline fallback)."""
+    """Generate and grounding-verify M3 sales strategy plan (NVIDIA NIM / LLM / offline fallback)."""
     summary_dict, source_label = _load_summary_dict(summary)
     plan: StrategyPlan | None = None
 
     if not offline:
-        anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-        gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        nvidia_key = get_api_key("NVIDIA_API_KEY")
+        anthropic_key = get_api_key("ANTHROPIC_API_KEY")
+        gemini_key = get_api_key("GEMINI_API_KEY")
         prompt = build_v3_prompt(summary_dict)
 
-        if anthropic_key:
+        if nvidia_key:
             try:
-                raw_json = _call_anthropic_api(prompt, anthropic_key)
-                raw_json["execution_mode"] = "online_anthropic"
+                raw_json, used_model = _call_nvidia_nim_api(prompt, nvidia_key)
+                raw_json["execution_mode"] = "online_nvidia_nim"
+                raw_json["engine_mode"] = ENGINE_MODE_NVIDIA
+                raw_json["model_name"] = used_model
                 raw_json["prompt_version"] = "v3"
                 raw_json["source_summary_path"] = source_label
                 raw_json.setdefault(
@@ -752,10 +868,26 @@ def generate_strategy_plan(
                 plan = StrategyPlan.model_validate(raw_json)
             except Exception:
                 plan = None
-        elif gemini_key:
+
+        if plan is None and anthropic_key:
+            try:
+                raw_json = _call_anthropic_api(prompt, anthropic_key)
+                raw_json["execution_mode"] = "online_anthropic"
+                raw_json["engine_mode"] = ENGINE_MODE_ANTHROPIC
+                raw_json["prompt_version"] = "v3"
+                raw_json["source_summary_path"] = source_label
+                raw_json.setdefault(
+                    "generated_at", datetime.now(timezone.utc).isoformat()
+                )
+                plan = StrategyPlan.model_validate(raw_json)
+            except Exception:
+                plan = None
+
+        if plan is None and gemini_key:
             try:
                 raw_json = _call_gemini_api(prompt, gemini_key)
                 raw_json["execution_mode"] = "online_gemini"
+                raw_json["engine_mode"] = ENGINE_MODE_GEMINI
                 raw_json["prompt_version"] = "v3"
                 raw_json["source_summary_path"] = source_label
                 raw_json.setdefault(
