@@ -1,29 +1,29 @@
 {
-  "generated_at": "2026-12-09T05:21:46.431327+00:00",
+  "generated_at": "2026-12-09T06:05:27.469118+00:00",
   "execution_mode": "offline_rule_based",
   "prompt_version": "v3",
   "source_summary_path": "in_memory_dict",
   "overall_grounding_verified": true,
   "verified_count": 6,
   "total_strategies": 6,
-  "executive_diagnosis": "전사 누적 매출 $2,297,200.86, 이익 $286,397.02(이익률 12.47%), 목표 달성률 95.08%로 외형 대비 할인 과다(평균 15.62%)에 따른 수익성 누수가 핵심 리스크입니다. 3중 저성과 탐지 결과 Target Miss 270건, Margin Erosion 소분류 4개/세그먼트 127건, 복합 위기 219건이 식별되었습니다.",
+  "executive_diagnosis": "전사 누적 매출액 $2,297,200.86, 총 영업이익 $286,397.02(영업이익률 12.47%), 목표 달성률 95.08%로 외형 대비 할인 과다(평균 할인율 15.62%)에 따른 수익성 누수가 핵심 위험 요인입니다. 3중 저성과 탐지 결과 목표 미달 270건, 할인 수익성 악화 세부 품목 4개·월별 구간 127건, 복합 위기 구간 219건이 식별되었습니다.",
   "strategies": [
     {
       "priority": 1,
-      "target_segment": "Furniture > Tables (전체 기간 소분류)",
+      "target_segment": "가구 > 테이블 (전체 기간 세부 품목)",
       "issue_type": "Margin Erosion",
-      "root_cause": "[Furniture > Tables] 매출은 $206,965.53 규모이나 평균 할인율 26.13%의 과도한 프로모션(기준 20% 이상)으로 이익률 -8.56%, 총이익 -$17,725.48을 기록한 전형적인 마진 훼손(허수 매출) 구간입니다.",
+      "root_cause": "[가구 > 테이블] 매출액은 $206,965.53 규모이나 평균 할인율 26.13%의 과도한 할인(기준 20% 이상)으로 영업이익률 -8.56%, 영업이익 -$17,725.48을 기록한 전형적인 허수 매출 (고할인 적자) 구간입니다.",
       "action_plan": {
         "actions": [
-          "Tables 품목 할인율 상한선(10.0%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입",
-          "단품 저가 할인 중단 및 고마진 연관 품목 번들링(예: Chairs/Accessories 묶음 판매) 전환",
-          "원가·물류비 비중이 높은 저마진 SKU 단종 또는 최소 주문 수량(MOQ) 상향"
+          "테이블 품목 평균 할인율 상한선(10.0%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입",
+          "단품 저가 할인 중단 및 고수익 연관 품목 묶음 판매(의자·IT 액세서리 패키지) 전환",
+          "원가·물류비 비중이 높은 저수익 품목 판매 축소 및 최소 주문 수량 상향"
         ],
         "recommended_discount_cap_pct": 10.0,
-        "owner": "Furniture MD팀 & 영업기획팀",
+        "owner": "가구 상품기획팀 · 영업기획팀",
         "expected_sales_recovery": 10348.28,
         "expected_profit_recovery": 23934.45,
-        "expected_impact_summary": "할인율 10.0% 이하 통제 시 연간 이익 약 $23,934.45 개선 (적자 해소 및 이익률 5% 이상 정상화 목표)"
+        "expected_impact_summary": "할인율 10.0% 이하 통제 시 연간 영업이익 약 $23,934.45 개선 (적자 해소 및 영업이익률 5% 이상 정상화 목표)"
       },
       "cited_metrics": {
         "sales": 206965.53,
@@ -45,20 +45,20 @@
     },
     {
       "priority": 2,
-      "target_segment": "Furniture > Bookcases (전체 기간 소분류)",
+      "target_segment": "가구 > 책장 (전체 기간 세부 품목)",
       "issue_type": "Margin Erosion",
-      "root_cause": "[Furniture > Bookcases] 매출은 $114,880.00 규모이나 평균 할인율 21.11%의 과도한 프로모션(기준 20% 이상)으로 이익률 -3.02%, 총이익 -$3,472.56을 기록한 전형적인 마진 훼손(허수 매출) 구간입니다.",
+      "root_cause": "[가구 > 책장] 매출액은 $114,880.00 규모이나 평균 할인율 21.11%의 과도한 할인(기준 20% 이상)으로 영업이익률 -3.02%, 영업이익 -$3,472.56을 기록한 전형적인 허수 매출 (고할인 적자) 구간입니다.",
       "action_plan": {
         "actions": [
-          "Bookcases 품목 할인율 상한선(12.0%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입",
-          "단품 저가 할인 중단 및 고마진 연관 품목 번들링(예: Chairs/Accessories 묶음 판매) 전환",
-          "원가·물류비 비중이 높은 저마진 SKU 단종 또는 최소 주문 수량(MOQ) 상향"
+          "책장 품목 평균 할인율 상한선(12.0%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입",
+          "단품 저가 할인 중단 및 고수익 연관 품목 묶음 판매(의자·IT 액세서리 패키지) 전환",
+          "원가·물류비 비중이 높은 저수익 품목 판매 축소 및 최소 주문 수량 상향"
         ],
         "recommended_discount_cap_pct": 12.0,
-        "owner": "Furniture MD팀 & 영업기획팀",
+        "owner": "가구 상품기획팀 · 영업기획팀",
         "expected_sales_recovery": 5744.0,
         "expected_profit_recovery": 6918.96,
-        "expected_impact_summary": "할인율 12.0% 이하 통제 시 연간 이익 약 $6,918.96 개선 (적자 해소 및 이익률 5% 이상 정상화 목표)"
+        "expected_impact_summary": "할인율 12.0% 이하 통제 시 연간 영업이익 약 $6,918.96 개선 (적자 해소 및 영업이익률 5% 이상 정상화 목표)"
       },
       "cited_metrics": {
         "sales": 114880.0,
@@ -80,20 +80,20 @@
     },
     {
       "priority": 3,
-      "target_segment": "Office Supplies > Supplies (전체 기간 소분류)",
+      "target_segment": "사무용품 > 사무 소모품 (전체 기간 세부 품목)",
       "issue_type": "Margin Erosion",
-      "root_cause": "[Office Supplies > Supplies] 매출은 $46,673.54 규모이나 평균 할인율 7.68%의 과도한 프로모션(기준 20% 이상)으로 이익률 -2.55%, 총이익 -$1,189.10을 기록한 전형적인 마진 훼손(허수 매출) 구간입니다.",
+      "root_cause": "[사무용품 > 사무 소모품] 매출액은 $46,673.54 규모이나 평균 할인율 7.68%의 과도한 할인(기준 20% 이상)으로 영업이익률 -2.55%, 영업이익 -$1,189.10을 기록한 전형적인 허수 매출 (고할인 적자) 구간입니다.",
       "action_plan": {
         "actions": [
-          "Supplies 품목 할인율 상한선(12.0%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입",
-          "단품 저가 할인 중단 및 고마진 연관 품목 번들링(예: Chairs/Accessories 묶음 판매) 전환",
-          "원가·물류비 비중이 높은 저마진 SKU 단종 또는 최소 주문 수량(MOQ) 상향"
+          "사무 소모품 품목 평균 할인율 상한선(12.0%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입",
+          "단품 저가 할인 중단 및 고수익 연관 품목 묶음 판매(의자·IT 액세서리 패키지) 전환",
+          "원가·물류비 비중이 높은 저수익 품목 판매 축소 및 최소 주문 수량 상향"
         ],
         "recommended_discount_cap_pct": 12.0,
-        "owner": "Office Supplies MD팀 & 영업기획팀",
+        "owner": "사무용품 상품기획팀 · 영업기획팀",
         "expected_sales_recovery": 2333.68,
         "expected_profit_recovery": 2589.31,
-        "expected_impact_summary": "할인율 12.0% 이하 통제 시 연간 이익 약 $2,589.31 개선 (적자 해소 및 이익률 5% 이상 정상화 목표)"
+        "expected_impact_summary": "할인율 12.0% 이하 통제 시 연간 영업이익 약 $2,589.31 개선 (적자 해소 및 영업이익률 5% 이상 정상화 목표)"
       },
       "cited_metrics": {
         "sales": 46673.54,
@@ -115,20 +115,20 @@
     },
     {
       "priority": 4,
-      "target_segment": "2015-01 | East > Technology",
+      "target_segment": "2015-01 | 동부 > IT 기기",
       "issue_type": "Target Miss",
-      "root_cause": "[2015-01 | East - Technology] 월간 목표 $10,151.29 대비 실적 $2,306.98로 목표 달성률 22.73%(기준 80% 미만)에 그쳤으며, 평균 할인율 38.89% 적용 결과 이익 -$1,157.36(이익률 -50.17%)로 수익성과 물량이 동반 부진했습니다.",
+      "root_cause": "[2015-01 | 동부 · IT 기기] 목표 매출 $10,151.29 대비 실제 매출액 $2,306.98로 목표 달성률 22.73%(기준 80% 미만)에 그쳤으며, 평균 할인율 38.89% 적용 결과 영업이익 -$1,157.36(영업이익률 -50.17%)로 수익성과 물량이 동반 부진했습니다.",
       "action_plan": {
         "actions": [
-          "East 권역 Technology 핵심 휴면·이탈 고객 대상 리타겟팅 파이프라인 점검 및 주간 진척률 트래킹",
-          "할인율 상한 15.0% 내 성과 연동 인센티브(수량 조건부 리베이트)로 목표 80% 이상 회복 유도",
+          "동부 권역 IT 기기 핵심 휴면·이탈 고객 대상 재공략 영업 점검 및 주간 진척률 관리",
+          "할인율 상한 15.0% 내 성과 연동 인센티브(수량 조건부 장려금)로 목표 80% 이상 회복 유도",
           "차월 목표 대비 부족분($7,844.31) 만회를 위한 조기 발주 프로모션 집중 배치"
         ],
         "recommended_discount_cap_pct": 15.0,
-        "owner": "East 권역 영업팀 & Technology 카테고리 매니저",
+        "owner": "동부 권역 영업팀 · IT 기기 카테고리 담당",
         "expected_sales_recovery": 4706.59,
         "expected_profit_recovery": 925.89,
-        "expected_impact_summary": "차월 매출 +$4,706.59 및 이익 +$925.89 회복 기대"
+        "expected_impact_summary": "차월 매출액 +$4,706.59 및 영업이익 +$925.89 회복 기대"
       },
       "cited_metrics": {
         "sales": 2306.98,
@@ -150,20 +150,20 @@
     },
     {
       "priority": 5,
-      "target_segment": "2017-02 | South > Technology",
+      "target_segment": "2017-02 | 남부 > IT 기기",
       "issue_type": "MoM Drop",
-      "root_cause": "[2017-02 | South - Technology] 전월 매출 $3,755.53에서 당월 $29.16로 MoM 증감률 -99.22%(기준 -15% 이하) 급락이 발생했고, 목표 달성률 0.66%, 이익 $8.46(이익률 29.0%, 할인율 0.0%)로 급격히 위축되었습니다.",
+      "root_cause": "[2017-02 | 남부 · IT 기기] 전월 매출액 $3,755.53에서 당월 $29.16로 전월 대비 증감률 -99.22%(기준 -15% 이하) 급락이 발생했고, 목표 달성률 0.66%, 영업이익 $8.46(영업이익률 29.0%, 평균 할인율 0.0%)로 급격히 위축되었습니다.",
       "action_plan": {
         "actions": [
-          "South 권역 Technology 전월 대비 수주 급감(-99.22%) 원인 거래처별 이탈 여부 즉시 인터뷰 및 복구",
-          "월초 조기 파이프라인 30% 선확보로 월말 급락 방지 및 할인율 12.0% 이내 방어",
-          "반복 계절성 비수기 구간에 대한 선제적 연간 계약(Annual Blanket Order) 전환 추진"
+          "남부 권역 IT 기기 전월 대비 수주 급감(-99.22%) 원인 거래처별 이탈 여부 즉시 점검 및 복구",
+          "월초 조기 수주 물량 30% 선확보로 월말 급락 방지 및 평균 할인율 12.0% 이내 방어",
+          "반복 비수기 구간에 대한 선제적 연간 장기 공급 계약 전환 추진"
         ],
         "recommended_discount_cap_pct": 12.0,
-        "owner": "South 권역 영업팀 & Technology 카테고리 매니저",
+        "owner": "남부 권역 영업팀 · IT 기기 카테고리 담당",
         "expected_sales_recovery": 1863.19,
         "expected_profit_recovery": 223.58,
-        "expected_impact_summary": "차월 매출 +$1,863.19 및 이익 +$223.58 회복 기대"
+        "expected_impact_summary": "차월 매출액 +$1,863.19 및 영업이익 +$223.58 회복 기대"
       },
       "cited_metrics": {
         "sales": 29.16,
@@ -185,19 +185,19 @@
     },
     {
       "priority": 6,
-      "target_segment": "2016-11 | East > Technology",
+      "target_segment": "2016-11 | 동부 > IT 기기",
       "issue_type": "Margin Erosion",
-      "root_cause": "[2016-11 | East - Technology] 매출 $11,912.26(목표 달성률 303.21%) 대비 평균 할인율 19.17% 과다 집행으로 이익 -$5,427.01, 이익률 -45.56%의 심각한 마진 훼손이 발생했습니다.",
+      "root_cause": "[2016-11 | 동부 · IT 기기] 매출액 $11,912.26(목표 달성률 303.21%) 대비 평균 할인율 19.17% 과다 집행으로 영업이익 -$5,427.01, 영업이익률 -45.56%의 심각한 할인 수익성 악화가 발생했습니다.",
       "action_plan": {
         "actions": [
-          "East 권역 Technology 영업사원 임의 할인 전결권 축소 및 할인율 상한 15.0% 준수 강제",
-          "적자 유발 주문 건의 운임·할인 구조 재점검 및 고마진 제품군 교차판매(Cross-sell) 의무화"
+          "동부 권역 IT 기기 영업담당 임의 할인 전결권 축소 및 할인율 상한 15.0% 준수 강제",
+          "적자 유발 주문 건의 물류·할인 구조 재점검 및 고수익 제품군 연관 교차판매 의무화"
         ],
         "recommended_discount_cap_pct": 15.0,
-        "owner": "East 권역 영업팀 & Technology 카테고리 매니저",
+        "owner": "동부 권역 영업팀 · IT 기기 카테고리 담당",
         "expected_sales_recovery": 1191.23,
         "expected_profit_recovery": 6022.62,
-        "expected_impact_summary": "차월 매출 +$1,191.23 및 이익 +$6,022.62 회복 기대"
+        "expected_impact_summary": "차월 매출액 +$1,191.23 및 영업이익 +$6,022.62 회복 기대"
       },
       "cited_metrics": {
         "sales": 11912.26,

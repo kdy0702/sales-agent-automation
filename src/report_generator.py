@@ -15,6 +15,15 @@ from pathlib import Path
 from typing import Any
 
 from src.agent import StrategyPlan
+from src.localization import (
+    ko_category,
+    ko_execution_mode,
+    ko_flag,
+    ko_issue_type,
+    ko_region,
+    ko_sub_category,
+    localize_segment_text,
+)
 
 _HEADLESS_BROWSER_DISABLED: bool = False
 
@@ -37,19 +46,19 @@ def _load_strategy_dict(
 
 
 def _esc(val: Any) -> str:
-    return html.escape(str(val)) if val is not None else "N/A"
+    return html.escape(str(val)) if val is not None else "산출 불가"
 
 
 def _fmt_money(val: Any) -> str:
     if val is None:
-        return "N/A"
+        return "산출 불가"
     num = float(val)
     return f"-${abs(num):,.2f}" if num < 0 else f"${num:,.2f}"
 
 
 def _fmt_pct(val: Any) -> str:
     if val is None:
-        return "N/A"
+        return "산출 불가"
     return f"{float(val):.2f}%"
 
 
@@ -59,7 +68,7 @@ def _build_region_category_matrix_html(summary: dict[str, Any]) -> str:
     if not rc_rows:
         # Fallback to separate Region & Category tables if matrix data is absent
         reg_rows = "".join(
-            f"<tr><td><strong>{_esc(r['region'])}</strong></td>"
+            f"<tr><td><strong>{_esc(ko_region(r['region']))}</strong></td>"
             f"<td class='num'>{_fmt_money(r['sales'])}</td>"
             f"<td class='num'>{_fmt_money(r['profit'])}</td>"
             f"<td class='num'>{_fmt_pct(r.get('profit_margin_pct'))}</td>"
@@ -68,8 +77,8 @@ def _build_region_category_matrix_html(summary: dict[str, Any]) -> str:
             for r in summary.get("by_region", [])
         )
         return (
-            "<table><thead><tr><th>권역</th><th class='num'>매출</th><th class='num'>이익</th>"
-            "<th class='num'>이익률</th><th class='num'>할인율</th><th class='num'>달성률</th></tr>"
+            "<table><thead><tr><th>권역</th><th class='num'>매출액</th><th class='num'>영업이익</th>"
+            "<th class='num'>영업이익률</th><th class='num'>평균 할인율</th><th class='num'>목표 달성률</th></tr>"
             f"</thead><tbody>{reg_rows}</tbody></table>"
         )
 
@@ -79,12 +88,12 @@ def _build_region_category_matrix_html(summary: dict[str, Any]) -> str:
     reg_totals = {r["region"]: r for r in summary.get("by_region", [])}
 
     header_cols = "".join(
-        f"<th colspan='1'>{_esc(cat)} (매출 / 이익률 / 할인율)</th>"
+        f"<th colspan='1'>{_esc(ko_category(cat))} (매출액 · 영업이익률 · 평균 할인율)</th>"
         for cat in categories
     )
     body_rows: list[str] = []
     for reg in regions:
-        cells: list[str] = [f"<td><strong>{_esc(reg)}</strong></td>"]
+        cells: list[str] = [f"<td><strong>{_esc(ko_region(reg))}</strong></td>"]
         for cat in categories:
             cell = lookup.get((reg, cat))
             if not cell:
@@ -98,14 +107,14 @@ def _build_region_category_matrix_html(summary: dict[str, Any]) -> str:
                 "strong-cell" if (margin is not None and margin >= 15.0) else ""
             )
             badge = (
-                " <span class='badge badge-danger'>마진 훼손</span>"
+                " <span class='badge badge-danger'>할인 수익성 악화</span>"
                 if is_erosion
                 else ""
             )
             cells.append(
                 f"<td class='{cell_cls}'>"
                 f"<div><strong>{_fmt_money(cell['sales'])}</strong>{badge}</div>"
-                f"<div class='sub-metric'>이익 {_fmt_money(cell['profit'])} ({_fmt_pct(margin)}) · "
+                f"<div class='sub-metric'>영업이익 {_fmt_money(cell['profit'])} ({_fmt_pct(margin)}) · "
                 f"할인 {_fmt_pct(discount)} · 달성 {_fmt_pct(ach)}</div>"
                 "</td>"
             )
@@ -113,16 +122,16 @@ def _build_region_category_matrix_html(summary: dict[str, Any]) -> str:
         if tot:
             cells.append(
                 f"<td class='num'><strong>{_fmt_money(tot['sales'])}</strong>"
-                f"<div class='sub-metric'>이익률 {_fmt_pct(tot.get('profit_margin_pct'))} / "
+                f"<div class='sub-metric'>영업이익률 {_fmt_pct(tot.get('profit_margin_pct'))} · "
                 f"달성 {_fmt_pct(tot.get('achievement_rate_pct'))}</div></td>"
             )
         else:
-            cells.append("<td class='num'>N/A</td>")
+            cells.append("<td class='num'>산출 불가</td>")
         body_rows.append(f"<tr>{''.join(cells)}</tr>")
 
     return (
         "<table>"
-        f"<thead><tr><th>권역 (Region)</th>{header_cols}<th>권역 합계</th></tr></thead>"
+        f"<thead><tr><th>권역</th>{header_cols}<th>권역 합계</th></tr></thead>"
         f"<tbody>{''.join(body_rows)}</tbody>"
         "</table>"
     )
@@ -153,10 +162,10 @@ def generate_executive_report(
 
     overall_verified = bool(strategy_data.get("overall_grounding_verified", False))
     verified_badge = (
-        "<span class='badge badge-success'>Grounding Verified "
+        "<span class='badge badge-success'>수치 근거 검증 완료 "
         f"({strategy_data.get('verified_count', 0)}/{strategy_data.get('total_strategies', 0)})</span>"
         if overall_verified
-        else "<span class='badge badge-warn'>Partial / Unverified</span>"
+        else "<span class='badge badge-warn'>일부 수치 미검증</span>"
     )
 
     # Monthly trend rows (recent 12 months)
@@ -174,11 +183,11 @@ def generate_executive_report(
         bar_width = min(100.0, (sales_val / max_month_scale) * 100.0) if max_month_scale > 0 else 0.0
         flags_html = []
         if m.get("is_target_miss"):
-            flags_html.append("<span class='badge badge-warn'>목표미달</span>")
+            flags_html.append("<span class='badge badge-warn'>목표 미달</span>")
         if m.get("is_margin_erosion"):
-            flags_html.append("<span class='badge badge-danger'>마진훼손</span>")
+            flags_html.append("<span class='badge badge-danger'>할인 수익성 악화</span>")
         if m.get("is_mom_drop"):
-            flags_html.append("<span class='badge badge-info'>MoM급락</span>")
+            flags_html.append("<span class='badge badge-purple'>전월 대비 급락</span>")
         if not flags_html:
             flags_html.append("<span class='badge badge-neutral'>정상</span>")
 
@@ -204,9 +213,9 @@ def generate_executive_report(
     ]
     phantom_items_html = "".join(
         "<li>"
-        f"<strong>{_esc(s['category'])} &gt; {_esc(s['sub_category'])}</strong>: "
-        f"매출 {_fmt_money(s['sales'])} | 평균 할인율 <span class='text-danger'>{_fmt_pct(s['avg_discount_pct'])}</span> | "
-        f"이익 <span class='text-danger'>{_fmt_money(s['profit'])}</span> (이익률 {_fmt_pct(s.get('profit_margin_pct'))})"
+        f"<strong>{_esc(ko_category(s['category']))} &gt; {_esc(ko_sub_category(s['sub_category']))}</strong>: "
+        f"매출액 {_fmt_money(s['sales'])} | 평균 할인율 <span class='text-danger'>{_fmt_pct(s['avg_discount_pct'])}</span> | "
+        f"영업이익 <span class='text-danger'>{_fmt_money(s['profit'])}</span> (영업이익률 {_fmt_pct(s.get('profit_margin_pct'))})"
         "</li>"
         for s in (phantom_subcats or erosion_subcats)
     )
@@ -216,16 +225,21 @@ def generate_executive_report(
         or under.get("margin_erosion", {}).get("by_region_category_month", [])[:5]
         or under.get("target_miss", [])[:5]
     )
+    flag_badge_class = {
+        "target_miss": "badge-warn",
+        "margin_erosion": "badge-danger",
+        "mom_drop": "badge-purple",
+    }
     top5_rows_html: list[str] = []
     for idx, seg in enumerate(top5_segments, start=1):
         flag_badges = " ".join(
-            f"<span class='badge badge-danger'>{_esc(fl)}</span>"
+            f"<span class='badge {flag_badge_class.get(fl, 'badge-danger')}'>{_esc(ko_flag(fl))}</span>"
             for fl in seg.get("flags", [])
         )
         top5_rows_html.append(
             "<tr>"
             f"<td class='num'>{idx}</td>"
-            f"<td><strong>{_esc(seg.get('year_month'))}</strong> · {_esc(seg.get('region'))} &gt; {_esc(seg.get('category'))}</td>"
+            f"<td><strong>{_esc(seg.get('year_month'))}</strong> · {_esc(ko_region(seg.get('region')))} &gt; {_esc(ko_category(seg.get('category')))}</td>"
             f"<td class='num'>{_fmt_money(seg.get('sales'))}</td>"
             f"<td class='num'>{_fmt_money(seg.get('target_sales'))}</td>"
             f"<td class='num'>{_fmt_pct(seg.get('achievement_rate_pct'))}</td>"
@@ -237,33 +251,43 @@ def generate_executive_report(
         )
 
     # Section 5: Strategy action plan table
+    issue_badge_class = {
+        "Target Miss": "badge-warn",
+        "Margin Erosion": "badge-danger",
+        "MoM Drop": "badge-purple",
+    }
     strategy_rows_html: list[str] = []
     for st_item in strategy_data.get("strategies", []):
         ap = st_item.get("action_plan", {})
-        actions_list = "".join(f"<li>{_esc(act)}</li>" for act in ap.get("actions", []))
-        g_badge = (
-            "<span class='badge badge-success'>Grounding Verified</span>"
-            if st_item.get("grounding_verified")
-            else "<span class='badge badge-danger'>Unverified</span>"
+        actions_list = "".join(
+            f"<li>{_esc(localize_segment_text(act))}</li>"
+            for act in ap.get("actions", [])
         )
+        g_badge = (
+            "<span class='badge badge-success'>수치 근거 검증 완료</span>"
+            if st_item.get("grounding_verified")
+            else "<span class='badge badge-danger'>미검증</span>"
+        )
+        raw_issue = st_item.get("issue_type")
+        issue_cls = issue_badge_class.get(str(raw_issue), "badge-info")
         strategy_rows_html.append(
             "<tr>"
-            f"<td class='num'><strong>P{st_item.get('priority')}</strong></td>"
-            f"<td><strong>{_esc(st_item.get('target_segment'))}</strong>"
-            f"<div class='sub-metric'><span class='badge badge-info'>{_esc(st_item.get('issue_type'))}</span></div></td>"
-            f"<td>{_esc(st_item.get('root_cause'))}</td>"
+            f"<td class='num'><strong>{st_item.get('priority')}순위</strong></td>"
+            f"<td><strong>{_esc(localize_segment_text(str(st_item.get('target_segment', ''))))}</strong>"
+            f"<div class='sub-metric'><span class='badge {issue_cls}'>{_esc(ko_issue_type(raw_issue))}</span></div></td>"
+            f"<td>{_esc(localize_segment_text(str(st_item.get('root_cause', ''))))}</td>"
             f"<td><ul class='action-list'>{actions_list}</ul>"
             f"<div class='sub-metric'>권장 할인 상한: <strong>{_fmt_pct(ap.get('recommended_discount_cap_pct'))}</strong> · "
-            f"담당: {_esc(ap.get('owner'))}</div></td>"
-            f"<td class='num'>매출 +{_fmt_money(ap.get('expected_sales_recovery'))}<br>"
-            f"이익 +{_fmt_money(ap.get('expected_profit_recovery'))}"
+            f"담당: {_esc(localize_segment_text(str(ap.get('owner', ''))))}</div></td>"
+            f"<td class='num'>매출액 +{_fmt_money(ap.get('expected_sales_recovery'))}<br>"
+            f"영업이익 +{_fmt_money(ap.get('expected_profit_recovery'))}"
             f"<div class='sub-metric'>{_esc(ap.get('expected_impact_summary'))}</div></td>"
             f"<td>{g_badge}</td>"
             "</tr>"
         )
 
     matrix_html = _build_region_category_matrix_html(summary_data)
-    mode_label = _esc(strategy_data.get("execution_mode", "offline_rule_based"))
+    mode_label = _esc(ko_execution_mode(strategy_data.get("execution_mode")))
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="ko">
@@ -442,6 +466,7 @@ def generate_executive_report(
     .badge-danger {{ background: var(--danger-bg); color: var(--danger); border: 1px solid #fecaca; }}
     .badge-warn {{ background: var(--warn-bg); color: var(--warn); border: 1px solid #fde68a; }}
     .badge-info {{ background: #eff6ff; color: var(--accent); border: 1px solid #bfdbfe; }}
+    .badge-purple {{ background: #f5f3ff; color: #6d28d9; border: 1px solid #ddd6fe; }}
     .badge-neutral {{ background: #f1f5f9; color: var(--slate); border: 1px solid var(--border); }}
     .bar-track {{
       height: 4px;
@@ -509,53 +534,53 @@ def generate_executive_report(
       </div>
       <div style="text-align:right;">
         {verified_badge}
-        <div class="meta-line" style="margin-top:4px;">전략 모드: {mode_label} · Prompt {_esc(strategy_data.get('prompt_version', 'v3'))}</div>
+        <div class="meta-line" style="margin-top:4px;">분석 방식: {mode_label} · 기준 {_esc(strategy_data.get('prompt_version', 'v3'))}</div>
       </div>
     </header>
 
     <section id="executive-summary">
-      <h2 class="section-title">1. Executive Summary</h2>
+      <h2 class="section-title">1. 핵심 요약</h2>
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-label">총 매출 (Total Sales)</div>
+          <div class="kpi-label">총 매출액</div>
           <div class="kpi-value">{_fmt_money(kpi.get('total_sales'))}</div>
-          <div class="kpi-sub">목표 {_fmt_money(kpi.get('total_target_sales'))} · 주문 {_esc(kpi.get('total_orders'))}건</div>
+          <div class="kpi-sub">목표 매출 {_fmt_money(kpi.get('total_target_sales'))} · 주문 {_esc(kpi.get('total_orders'))}건</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">목표 달성률 (Achievement)</div>
+          <div class="kpi-label">목표 달성률</div>
           <div class="kpi-value">{_fmt_pct(kpi.get('overall_achievement_rate_pct'))}</div>
-          <div class="kpi-sub">Target Miss 구간 {_esc(counts.get('target_miss_count', 0))}건 (80% 미만)</div>
+          <div class="kpi-sub">목표 미달 구간 {_esc(counts.get('target_miss_count', 0))}건 (80% 미만)</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">총 이익 / 이익률 (Profit &amp; Margin)</div>
+          <div class="kpi-label">총 영업이익 · 영업이익률</div>
           <div class="kpi-value">{_fmt_money(kpi.get('total_profit'))}</div>
-          <div class="kpi-sub">이익률 {_fmt_pct(kpi.get('overall_profit_margin_pct'))} · 평균 할인 {_fmt_pct(kpi.get('avg_discount_pct'))}</div>
+          <div class="kpi-sub">영업이익률 {_fmt_pct(kpi.get('overall_profit_margin_pct'))} · 평균 할인율 {_fmt_pct(kpi.get('avg_discount_pct'))}</div>
         </div>
         <div class="kpi-card risk">
-          <div class="kpi-label">저성과 경고 (Triple Alerts)</div>
+          <div class="kpi-label">저성과 경고 건수</div>
           <div class="kpi-value">{total_warnings_count}건</div>
-          <div class="kpi-sub">복합 위기 {_esc(counts.get('multi_flag_critical_count', 0))}건 · 마진훼손 {_esc(counts.get('margin_erosion_segment_count', 0))}건</div>
+          <div class="kpi-sub">복합 위기 {_esc(counts.get('multi_flag_critical_count', 0))}건 · 할인 수익성 악화 {_esc(counts.get('margin_erosion_segment_count', 0))}건</div>
         </div>
       </div>
       <div class="diagnosis-box">
-        <strong>핵심 경영 진단:</strong> {_esc(strategy_data.get('executive_diagnosis'))}
+        <strong>핵심 경영 진단:</strong> {_esc(localize_segment_text(str(strategy_data.get('executive_diagnosis', ''))))}
       </div>
     </section>
 
     <section id="monthly-trend">
-      <h2 class="section-title">2. 월별 매출 vs 목표 추이 및 이익률 요약 표 (최근 {len(recent_months)}개월)</h2>
+      <h2 class="section-title">2. 월별 매출액 대비 목표 매출 추이 및 영업이익률 요약 (최근 {len(recent_months)}개월)</h2>
       <table>
         <thead>
           <tr>
             <th>연월</th>
-            <th class="num">매출</th>
+            <th class="num">매출액</th>
             <th class="num">목표 매출</th>
-            <th class="num">달성률</th>
+            <th class="num">목표 달성률</th>
             <th class="num">영업이익</th>
-            <th class="num">이익률</th>
+            <th class="num">영업이익률</th>
             <th class="num">평균 할인율</th>
-            <th class="num">MoM 증감률</th>
-            <th>3중 판정 상태</th>
+            <th class="num">전월 대비 증감률</th>
+            <th>진단 상태</th>
           </tr>
         </thead>
         <tbody>
@@ -565,31 +590,31 @@ def generate_executive_report(
     </section>
 
     <section id="region-category-matrix">
-      <h2 class="section-title">3. 지역·카테고리별 성과 매트릭스</h2>
+      <h2 class="section-title">3. 권역·카테고리별 성과 매트릭스</h2>
       {matrix_html}
     </section>
 
     <section id="underperforming-top5">
-      <h2 class="section-title">4. 3중 저성과 구간 Top 5 심층 진단 (허수 매출 집중 점검)</h2>
+      <h2 class="section-title">4. 3중 저성과 구간 상위 5개 심층 진단 (허수 매출 집중 점검)</h2>
       <div class="callout-phantom">
-        <h3>고할인(Discount &ge; 20%) 적자·저마진 '허수 매출 (Phantom Revenue)' 경고</h3>
-        <div>할인 남발로 외형 매출만 발생하고 실제 이익을 잠식하는 소분류 품목군입니다:</div>
+        <h3>허수 매출 (고할인 적자) 경고 — 평균 할인율 20% 이상 적자·저마진 세부 품목</h3>
+        <div>할인 남발로 외형 매출액만 발생하고 실제 영업이익을 잠식하는 세부 품목군입니다:</div>
         <ul>
-          {phantom_items_html if phantom_items_html else "<li>고할인 마진 훼손 소분류가 탐지되지 않았습니다.</li>"}
+          {phantom_items_html if phantom_items_html else "<li>고할인 수익성 악화 세부 품목이 탐지되지 않았습니다.</li>"}
         </ul>
       </div>
       <table>
         <thead>
           <tr>
-            <th class="num">#</th>
-            <th>구간 (연월 · 권역 &gt; 카테고리)</th>
-            <th class="num">매출</th>
-            <th class="num">목표</th>
-            <th class="num">달성률</th>
-            <th class="num">이익</th>
-            <th class="num">할인율</th>
-            <th class="num">MoM</th>
-            <th>탐지 플래그</th>
+            <th class="num">순위</th>
+            <th>대상 구간 (연월 · 권역 &gt; 카테고리)</th>
+            <th class="num">매출액</th>
+            <th class="num">목표 매출</th>
+            <th class="num">목표 달성률</th>
+            <th class="num">영업이익</th>
+            <th class="num">평균 할인율</th>
+            <th class="num">전월 대비 증감률</th>
+            <th>저성과 유형</th>
           </tr>
         </thead>
         <tbody>
@@ -599,27 +624,27 @@ def generate_executive_report(
     </section>
 
     <section id="action-plan">
-      <h2 class="section-title">5. 차월 영업 실행 액션 플랜 표</h2>
+      <h2 class="section-title">5. 차월 영업 실행 과제</h2>
       <table>
         <thead>
           <tr>
-            <th class="num">순위</th>
-            <th>대상 구간 / 이슈 유형</th>
-            <th>원인 진단 (M2 실측 근거)</th>
-            <th>구체 실행 액션 · 할인 상한 · 담당</th>
-            <th class="num">기대 회복 효과</th>
+            <th class="num">우선순위</th>
+            <th>대상 구간 · 저성과 유형</th>
+            <th>핵심 원인 (실측 근거)</th>
+            <th>실행 과제 · 권장 할인 상한 · 담당 조직</th>
+            <th class="num">기대 효과</th>
             <th>수치 검증</th>
           </tr>
         </thead>
         <tbody>
-          {''.join(strategy_rows_html) if strategy_rows_html else "<tr><td colspan='6'>생성된 전략이 없습니다.</td></tr>"}
+          {''.join(strategy_rows_html) if strategy_rows_html else "<tr><td colspan='6'>생성된 실행 과제가 없습니다.</td></tr>"}
         </tbody>
       </table>
     </section>
 
     <footer class="report-footer">
-      <div>AI Sales Performance Analysis Agent (M1~M4) · Zero-Hallucination Grounded Reporting</div>
-      <div>생성 시각(UTC): {_esc(strategy_data.get('generated_at'))}</div>
+      <div>AI 영업성과 분석 에이전트 · 수치 근거 검증 기반 임원 보고서</div>
+      <div>생성 시각(협정세계시): {_esc(strategy_data.get('generated_at'))}</div>
     </footer>
   </div>
 </body>

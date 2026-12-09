@@ -13,6 +13,13 @@ from typing import Any, Literal, Optional
 import requests
 from pydantic import BaseModel, Field
 
+from src.localization import (
+    ko_category,
+    ko_region,
+    ko_sub_category,
+    matches_identifier_in_text,
+)
+
 IssueType = Literal["Target Miss", "Margin Erosion", "MoM Drop"]
 ExecutionMode = Literal["online_anthropic", "online_gemini", "offline_rule_based"]
 
@@ -166,7 +173,7 @@ def _score_candidate_match(
     for id_key in ("sub_category", "region", "category", "year_month"):
         rec_val = rec.get(id_key)
         if rec_val:
-            if str(rec_val).lower() in seg_lower:
+            if matches_identifier_in_text(str(rec_val), item.target_segment):
                 id_hits += 1
                 score += 2
             elif id_key == "sub_category" and rec.get("_kind") == "sub_category":
@@ -209,10 +216,9 @@ def verify_strategy_item_grounding(
         return False, reasons
 
     # Verify required segment identifiers appear in target_segment
-    seg_lower = item.target_segment.lower()
     for id_key in ("sub_category", "region", "category", "year_month"):
         rec_val = best_rec.get(id_key)
-        if rec_val and str(rec_val).lower() not in seg_lower:
+        if rec_val and not matches_identifier_in_text(str(rec_val), item.target_segment):
             reasons.append(
                 f"target_segment '{item.target_segment}' omits matched identifier {id_key}='{rec_val}'."
             )
@@ -427,6 +433,8 @@ def _build_subcat_margin_strategy(
 ) -> StrategyItem:
     cat = rec["category"]
     subcat = rec["sub_category"]
+    cat_ko = ko_category(cat)
+    subcat_ko = ko_sub_category(subcat)
     sales = float(rec["sales"])
     profit = float(rec["profit"])
     margin = rec.get("profit_margin_pct")
@@ -439,30 +447,30 @@ def _build_subcat_margin_strategy(
         expected_profit = round(sales * 0.04, 2)
     expected_sales = round(sales * 0.05, 2)
 
-    margin_str = f"{margin}%" if margin is not None else "N/A"
+    margin_str = f"{margin}%" if margin is not None else "산출 불가"
     root_cause = (
-        f"[{cat} > {subcat}] 매출은 {_fmt_money(sales)} 규모이나 평균 할인율 {discount}%의 "
-        f"과도한 프로모션(기준 20% 이상)으로 이익률 {margin_str}, 총이익 {_fmt_money(profit)}을 "
-        f"기록한 전형적인 마진 훼손(허수 매출) 구간입니다."
+        f"[{cat_ko} > {subcat_ko}] 매출액은 {_fmt_money(sales)} 규모이나 평균 할인율 {discount}%의 "
+        f"과도한 할인(기준 20% 이상)으로 영업이익률 {margin_str}, 영업이익 {_fmt_money(profit)}을 "
+        f"기록한 전형적인 허수 매출 (고할인 적자) 구간입니다."
     )
     action_plan = ActionPlan(
         actions=[
-            f"{subcat} 품목 할인율 상한선({cap}%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입",
-            f"단품 저가 할인 중단 및 고마진 연관 품목 번들링(예: Chairs/Accessories 묶음 판매) 전환",
-            f"원가·물류비 비중이 높은 저마진 SKU 단종 또는 최소 주문 수량(MOQ) 상향",
+            f"{subcat_ko} 품목 평균 할인율 상한선({cap}%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입",
+            f"단품 저가 할인 중단 및 고수익 연관 품목 묶음 판매(의자·IT 액세서리 패키지) 전환",
+            "원가·물류비 비중이 높은 저수익 품목 판매 축소 및 최소 주문 수량 상향",
         ],
         recommended_discount_cap_pct=cap,
-        owner=f"{cat} MD팀 & 영업기획팀",
+        owner=f"{cat_ko} 상품기획팀 · 영업기획팀",
         expected_sales_recovery=expected_sales,
         expected_profit_recovery=expected_profit,
         expected_impact_summary=(
-            f"할인율 {cap}% 이하 통제 시 연간 이익 약 {_fmt_money(expected_profit)} 개선 "
-            f"(적자 해소 및 이익률 5% 이상 정상화 목표)"
+            f"할인율 {cap}% 이하 통제 시 연간 영업이익 약 {_fmt_money(expected_profit)} 개선 "
+            f"(적자 해소 및 영업이익률 5% 이상 정상화 목표)"
         ),
     )
     return StrategyItem(
         priority=priority,
-        target_segment=f"{cat} > {subcat} (전체 기간 소분류)",
+        target_segment=f"{cat_ko} > {subcat_ko} (전체 기간 세부 품목)",
         issue_type="Margin Erosion",
         root_cause=root_cause,
         action_plan=action_plan,
@@ -485,6 +493,8 @@ def _build_segment_strategy(
     ym = str(rec["year_month"])
     reg = str(rec["region"])
     cat = str(rec["category"])
+    reg_ko = ko_region(reg)
+    cat_ko = ko_category(cat)
     sales = float(rec["sales"])
     profit = float(rec["profit"])
     margin = rec.get("profit_margin_pct")
@@ -494,11 +504,11 @@ def _build_segment_strategy(
     mom = rec.get("mom_growth_pct")
     prev_sales = rec.get("prev_sales")
 
-    margin_str = f"{margin}%" if margin is not None else "N/A"
-    target_str = _fmt_money(float(target_sales)) if target_sales is not None else "N/A"
-    ach_str = f"{ach}%" if ach is not None else "N/A"
-    mom_str = f"{mom}%" if mom is not None else "N/A"
-    prev_str = _fmt_money(float(prev_sales)) if prev_sales is not None else "N/A"
+    margin_str = f"{margin}%" if margin is not None else "산출 불가"
+    target_str = _fmt_money(float(target_sales)) if target_sales is not None else "산출 불가"
+    ach_str = f"{ach}%" if ach is not None else "산출 불가"
+    mom_str = f"{mom}%" if mom is not None else "산출 불가"
+    prev_str = _fmt_money(float(prev_sales)) if prev_sales is not None else "산출 불가"
 
     if issue_type == "Target Miss":
         gap = max(0.0, (float(target_sales) - sales) if target_sales is not None else sales * 0.2)
@@ -508,13 +518,13 @@ def _build_segment_strategy(
         )
         cap = 15.0
         root_cause = (
-            f"[{ym} | {reg} - {cat}] 월간 목표 {target_str} 대비 실적 {_fmt_money(sales)}로 "
+            f"[{ym} | {reg_ko} · {cat_ko}] 목표 매출 {target_str} 대비 실제 매출액 {_fmt_money(sales)}로 "
             f"목표 달성률 {ach_str}(기준 80% 미만)에 그쳤으며, 평균 할인율 {discount}% 적용 결과 "
-            f"이익 {_fmt_money(profit)}(이익률 {margin_str})로 수익성과 물량이 동반 부진했습니다."
+            f"영업이익 {_fmt_money(profit)}(영업이익률 {margin_str})로 수익성과 물량이 동반 부진했습니다."
         )
         actions = [
-            f"{reg} 권역 {cat} 핵심 휴면·이탈 고객 대상 리타겟팅 파이프라인 점검 및 주간 진척률 트래킹",
-            f"할인율 상한 {cap}% 내 성과 연동 인센티브(수량 조건부 리베이트)로 목표 80% 이상 회복 유도",
+            f"{reg_ko} 권역 {cat_ko} 핵심 휴면·이탈 고객 대상 재공략 영업 점검 및 주간 진척률 관리",
+            f"할인율 상한 {cap}% 내 성과 연동 인센티브(수량 조건부 장려금)로 목표 80% 이상 회복 유도",
             f"차월 목표 대비 부족분({_fmt_money(gap)}) 만회를 위한 조기 발주 프로모션 집중 배치",
         ]
     elif issue_type == "MoM Drop":
@@ -523,14 +533,14 @@ def _build_segment_strategy(
         expected_profit = round(max(expected_sales * 0.12, abs(profit) * 0.5), 2)
         cap = 12.0
         root_cause = (
-            f"[{ym} | {reg} - {cat}] 전월 매출 {prev_str}에서 당월 {_fmt_money(sales)}로 "
-            f"MoM 증감률 {mom_str}(기준 -15% 이하) 급락이 발생했고, 목표 달성률 {ach_str}, "
-            f"이익 {_fmt_money(profit)}(이익률 {margin_str}, 할인율 {discount}%)로 급격히 위축되었습니다."
+            f"[{ym} | {reg_ko} · {cat_ko}] 전월 매출액 {prev_str}에서 당월 {_fmt_money(sales)}로 "
+            f"전월 대비 증감률 {mom_str}(기준 -15% 이하) 급락이 발생했고, 목표 달성률 {ach_str}, "
+            f"영업이익 {_fmt_money(profit)}(영업이익률 {margin_str}, 평균 할인율 {discount}%)로 급격히 위축되었습니다."
         )
         actions = [
-            f"{reg} 권역 {cat} 전월 대비 수주 급감({mom_str}) 원인 거래처별 이탈 여부 즉시 인터뷰 및 복구",
-            f"월초 조기 파이프라인 30% 선확보로 월말 급락 방지 및 할인율 {cap}% 이내 방어",
-            "반복 계절성 비수기 구간에 대한 선제적 연간 계약(Annual Blanket Order) 전환 추진",
+            f"{reg_ko} 권역 {cat_ko} 전월 대비 수주 급감({mom_str}) 원인 거래처별 이탈 여부 즉시 점검 및 복구",
+            f"월초 조기 수주 물량 30% 선확보로 월말 급락 방지 및 평균 할인율 {cap}% 이내 방어",
+            "반복 비수기 구간에 대한 선제적 연간 장기 공급 계약 전환 추진",
         ]
     else:  # Margin Erosion
         cap = 10.0 if discount >= 25.0 else 15.0
@@ -539,28 +549,28 @@ def _build_segment_strategy(
             (abs(profit) + sales * 0.05) if profit < 0 else sales * 0.05, 2
         )
         root_cause = (
-            f"[{ym} | {reg} - {cat}] 매출 {_fmt_money(sales)}(목표 달성률 {ach_str}) 대비 "
-            f"평균 할인율 {discount}% 과다 집행으로 이익 {_fmt_money(profit)}, "
-            f"이익률 {margin_str}의 심각한 마진 훼손이 발생했습니다."
+            f"[{ym} | {reg_ko} · {cat_ko}] 매출액 {_fmt_money(sales)}(목표 달성률 {ach_str}) 대비 "
+            f"평균 할인율 {discount}% 과다 집행으로 영업이익 {_fmt_money(profit)}, "
+            f"영업이익률 {margin_str}의 심각한 할인 수익성 악화가 발생했습니다."
         )
         actions = [
-            f"{reg} 권역 {cat} 영업사원 임의 할인 전결권 축소 및 할인율 상한 {cap}% 준수 강제",
-            "적자 유발 주문 건의 운임·할인 구조 재점검 및 고마진 제품군 교차판매(Cross-sell) 의무화",
+            f"{reg_ko} 권역 {cat_ko} 영업담당 임의 할인 전결권 축소 및 할인율 상한 {cap}% 준수 강제",
+            "적자 유발 주문 건의 물류·할인 구조 재점검 및 고수익 제품군 연관 교차판매 의무화",
         ]
 
     return StrategyItem(
         priority=priority,
-        target_segment=f"{ym} | {reg} > {cat}",
+        target_segment=f"{ym} | {reg_ko} > {cat_ko}",
         issue_type=issue_type,
         root_cause=root_cause,
         action_plan=ActionPlan(
             actions=actions,
             recommended_discount_cap_pct=cap,
-            owner=f"{reg} 권역 영업팀 & {cat} 카테고리 매니저",
+            owner=f"{reg_ko} 권역 영업팀 · {cat_ko} 카테고리 담당",
             expected_sales_recovery=expected_sales,
             expected_profit_recovery=expected_profit,
             expected_impact_summary=(
-                f"차월 매출 +{_fmt_money(expected_sales)} 및 이익 +{_fmt_money(expected_profit)} 회복 기대"
+                f"차월 매출액 +{_fmt_money(expected_sales)} 및 영업이익 +{_fmt_money(expected_profit)} 회복 기대"
             ),
         ),
         cited_metrics=CitedMetrics(
@@ -648,6 +658,7 @@ def _generate_offline_strategies(
     # Fallback if summary had minimal data (e.g., synthetic unit tests)
     if not strategies:
         for reg in summary.get("by_region", [])[:1]:
+            reg_ko = ko_region(reg["region"])
             sales = float(reg["sales"])
             profit = float(reg["profit"])
             margin = reg.get("profit_margin_pct")
@@ -655,16 +666,16 @@ def _generate_offline_strategies(
             strategies.append(
                 StrategyItem(
                     priority=1,
-                    target_segment=f"{reg['region']} 권역 전체",
+                    target_segment=f"{reg_ko} 권역 전체",
                     issue_type="Target Miss",
                     root_cause=(
-                        f"[{reg['region']}] 매출 {_fmt_money(sales)}, 이익 {_fmt_money(profit)}, "
-                        f"이익률 {margin}% 수준으로 권역별 수익 구조 점검이 필요합니다."
+                        f"[{reg_ko}] 매출액 {_fmt_money(sales)}, 영업이익 {_fmt_money(profit)}, "
+                        f"영업이익률 {margin}% 수준으로 권역별 수익 구조 점검이 필요합니다."
                     ),
                     action_plan=ActionPlan(
-                        actions=["권역 내 핵심 품목 할인율 관리 및 파이프라인 재정비"],
+                        actions=["권역 내 핵심 품목 할인율 관리 및 영업 파이프라인 재정비"],
                         recommended_discount_cap_pct=15.0,
-                        owner=f"{reg['region']} 권역 영업팀",
+                        owner=f"{reg_ko} 권역 영업팀",
                         expected_sales_recovery=round(sales * 0.05, 2),
                         expected_profit_recovery=round(max(sales * 0.02, 0.0), 2),
                         expected_impact_summary="권역 영업 효율 5% 개선 기대",
@@ -684,15 +695,15 @@ def _generate_offline_strategies(
     kpi = summary.get("overall_kpi", {})
     counts = under.get("summary_counts", {})
     exec_diag = (
-        f"전사 누적 매출 {_fmt_money(float(kpi.get('total_sales', 0.0)))}, "
-        f"이익 {_fmt_money(float(kpi.get('total_profit', 0.0)))}("
-        f"이익률 {kpi.get('overall_profit_margin_pct')}%), 목표 달성률 "
+        f"전사 누적 매출액 {_fmt_money(float(kpi.get('total_sales', 0.0)))}, "
+        f"총 영업이익 {_fmt_money(float(kpi.get('total_profit', 0.0)))}("
+        f"영업이익률 {kpi.get('overall_profit_margin_pct')}%), 목표 달성률 "
         f"{kpi.get('overall_achievement_rate_pct')}%로 외형 대비 할인 과다("
-        f"평균 {kpi.get('avg_discount_pct')}%)에 따른 수익성 누수가 핵심 리스크입니다. "
-        f"3중 저성과 탐지 결과 Target Miss {counts.get('target_miss_count', 0)}건, "
-        f"Margin Erosion 소분류 {counts.get('margin_erosion_sub_category_count', 0)}개/"
-        f"세그먼트 {counts.get('margin_erosion_segment_count', 0)}건, "
-        f"복합 위기 {counts.get('multi_flag_critical_count', 0)}건이 식별되었습니다."
+        f"평균 할인율 {kpi.get('avg_discount_pct')}%)에 따른 수익성 누수가 핵심 위험 요인입니다. "
+        f"3중 저성과 탐지 결과 목표 미달 {counts.get('target_miss_count', 0)}건, "
+        f"할인 수익성 악화 세부 품목 {counts.get('margin_erosion_sub_category_count', 0)}개·"
+        f"월별 구간 {counts.get('margin_erosion_segment_count', 0)}건, "
+        f"복합 위기 구간 {counts.get('multi_flag_critical_count', 0)}건이 식별되었습니다."
     )
 
     return StrategyPlan(

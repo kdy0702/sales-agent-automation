@@ -1,6 +1,6 @@
 {
   "metadata": {
-    "generated_at": "2026-12-09T05:21:46.267355+00:00",
+    "generated_at": "2026-12-09T06:05:27.215767+00:00",
     "currency": "USD",
     "thresholds": {
       "target_achievement_min_pct": 80.0,
@@ -18,7 +18,7 @@
       "Sales CSV decoded using fallback encoding 'cp1252' instead of 'utf-8'."
     ],
     "sales_report": {
-      "source_file": "inbox\\Sample - Superstore.csv",
+      "source_file": "data\\Sample - Superstore.csv",
       "encoding_used": "cp1252",
       "total_rows": 9994,
       "valid_rows": 9994,

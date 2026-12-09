@@ -277,9 +277,56 @@ def test_executive_report_html_generation_and_required_sections(
     assert 'id="region-category-matrix"' in html_text
     assert 'id="underperforming-top5"' in html_text
     assert 'id="action-plan"' in html_text
-    assert "허수 매출" in html_text
-    assert "Grounding Verified" in html_text
+    assert "허수 매출 (고할인 적자)" in html_text
+    assert "수치 근거 검증 완료" in html_text
     assert "$2,297,200.86" in html_text
+
+
+def test_korean_localization_consistency_in_report_and_strategy(
+    tmp_path: Path,
+) -> None:
+    plan = generate_strategy_plan(
+        summary=REAL_SUMMARY_PATH,
+        output_path=tmp_path / "strategy_plan.json",
+        offline=True,
+    )
+    report_path = tmp_path / "executive_sales_report.html"
+    html_text = generate_executive_report(
+        summary=REAL_SUMMARY_PATH,
+        strategy_plan=plan,
+        output_path=report_path,
+    )
+
+    for expected_ko in (
+        "핵심 요약",
+        "수치 근거 검증 완료",
+        "목표 미달",
+        "할인 수익성 악화",
+        "전월 대비 급락",
+        "허수 매출 (고할인 적자)",
+        "실행 과제",
+        "핵심 원인",
+        "기대 효과",
+        "서부",
+        "동부",
+        "중부",
+        "남부",
+        "가구",
+        "사무용품",
+        "IT 기기",
+    ):
+        assert expected_ko in html_text
+
+    for leaked_en in (
+        "Executive Summary",
+        "Grounding Verified",
+        "Hollow Revenue",
+        "Target Miss",
+        "Margin Erosion",
+        "MoM Drop",
+        "offline_rule_based",
+    ):
+        assert leaked_en not in html_text
 
 
 # 8. Dashboard safe CSV upload helper handles invalid CSVs without crashing

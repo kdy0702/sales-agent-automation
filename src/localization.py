@@ -1,0 +1,125 @@
+"""Shared Korean business terminology mappings for UI, strategy, and reports."""
+
+from __future__ import annotations
+
+import re
+
+REGION_KO: dict[str, str] = {
+    "West": "서부",
+    "East": "동부",
+    "Central": "중부",
+    "South": "남부",
+}
+
+CATEGORY_KO: dict[str, str] = {
+    "Furniture": "가구",
+    "Office Supplies": "사무용품",
+    "Technology": "IT 기기",
+}
+
+SUB_CATEGORY_KO: dict[str, str] = {
+    "Tables": "테이블",
+    "Bookcases": "책장",
+    "Chairs": "의자",
+    "Furnishings": "인테리어 소품",
+    "Supplies": "사무 소모품",
+    "Paper": "용지",
+    "Binders": "바인더",
+    "Storage": "수납용품",
+    "Appliances": "사무 가전",
+    "Art": "미술·문구",
+    "Envelopes": "봉투",
+    "Fasteners": "고정용품",
+    "Labels": "라벨",
+    "Machines": "사무기기",
+    "Phones": "스마트폰·통신기기",
+    "Accessories": "IT 액세서리",
+    "Copiers": "복사기",
+}
+
+ISSUE_TYPE_KO: dict[str, str] = {
+    "Target Miss": "목표 미달",
+    "Margin Erosion": "할인 수익성 악화",
+    "MoM Drop": "전월 대비 급락",
+}
+
+FLAG_KO: dict[str, str] = {
+    "target_miss": "목표 미달",
+    "margin_erosion": "할인 수익성 악화",
+    "mom_drop": "전월 대비 급락",
+}
+
+EXECUTION_MODE_KO: dict[str, str] = {
+    "offline_rule_based": "규칙 기반 자동 분석(오프라인)",
+    "online_anthropic": "Claude AI 실시간 분석",
+    "online_gemini": "Gemini AI 실시간 분석",
+}
+
+_ALL_ENTITY_KO: dict[str, str] = {
+    **REGION_KO,
+    **CATEGORY_KO,
+    **SUB_CATEGORY_KO,
+}
+
+
+def ko_region(value: str | None) -> str:
+    """Translate Superstore Region name to Korean."""
+    if not value:
+        return "전체"
+    return REGION_KO.get(value, value)
+
+
+def ko_category(value: str | None) -> str:
+    """Translate Superstore Category name to Korean."""
+    if not value:
+        return "전체"
+    return CATEGORY_KO.get(value, value)
+
+
+def ko_sub_category(value: str | None) -> str:
+    """Translate Superstore Sub-Category name to Korean."""
+    if not value:
+        return "전체"
+    return SUB_CATEGORY_KO.get(value, value)
+
+
+def ko_issue_type(value: str | None) -> str:
+    """Translate M3 issue_type to natural Korean business term."""
+    if not value:
+        return "기타"
+    return ISSUE_TYPE_KO.get(value, value)
+
+
+def ko_flag(value: str | None) -> str:
+    """Translate M2 underperformance flag to Korean."""
+    if not value:
+        return "정상"
+    return FLAG_KO.get(value, value)
+
+
+def ko_execution_mode(value: str | None) -> str:
+    """Translate execution_mode identifier to Korean display label."""
+    if not value:
+        return "자동 분석"
+    return EXECUTION_MODE_KO.get(value, value)
+
+
+def matches_identifier_in_text(raw_value: str, text: str) -> bool:
+    """Check if raw_value or its Korean equivalent appears in text."""
+    text_lower = text.lower()
+    if raw_value.lower() in text_lower:
+        return True
+    ko_val = _ALL_ENTITY_KO.get(raw_value)
+    if ko_val and ko_val.lower() in text_lower:
+        return True
+    return False
+
+
+def localize_segment_text(text: str) -> str:
+    """Replace any remaining raw English Region/Category/Sub-Category tokens with Korean."""
+    result = text
+    for eng, kor in sorted(_ALL_ENTITY_KO.items(), key=lambda kv: -len(kv[0])):
+        result = re.sub(rf"\b{re.escape(eng)}\b", kor, result)
+    for eng, kor in ISSUE_TYPE_KO.items():
+        result = re.sub(rf"\b{re.escape(eng)}\b", kor, result)
+    return result
