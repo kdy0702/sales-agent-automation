@@ -526,3 +526,21 @@ def test_rag_nvidia_two_stage_embed_and_rerank_mocked(
     assert len(results) == 2
     assert results[0].retrieval_mode == "nvidia_embed_rerank"
     assert results[0].score == 9.5
+
+
+def test_nvidia_nim_model_config_and_think_tag_stripping() -> None:
+    from src.agent import (
+        NVIDIA_FALLBACK_MODELS,
+        NVIDIA_TIMEOUT_SECONDS,
+        _extract_json_object,
+    )
+
+    assert "nvidia/nemotron-3.5-lightning-30b-a3b" in NVIDIA_FALLBACK_MODELS
+    assert "meta/llama-3.3-70b-instruct" in NVIDIA_FALLBACK_MODELS
+    assert "meta/llama-3.1-70b-instruct" not in NVIDIA_FALLBACK_MODELS
+    assert NVIDIA_TIMEOUT_SECONDS >= 30.0
+
+    parsed = _extract_json_object(
+        '<think>internal reasoning</think>\n```json\n{"executive_diagnosis": "ok", "strategies": []}\n```'
+    )
+    assert parsed == {"executive_diagnosis": "ok", "strategies": []}

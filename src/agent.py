@@ -37,9 +37,9 @@ NVIDIA_NIM_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
 NVIDIA_DEFAULT_MODEL: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
 NVIDIA_FALLBACK_MODELS: tuple[str, ...] = (
     "nvidia/nemotron-3.5-lightning-30b-a3b",
-    "meta/llama-3.1-70b-instruct",
+    "meta/llama-3.3-70b-instruct",
 )
-NVIDIA_TIMEOUT_SECONDS: float = 12.0
+NVIDIA_TIMEOUT_SECONDS: float = 40.0
 
 ENGINE_MODE_NVIDIA = "NVIDIA NIM (Live AI)"
 ENGINE_MODE_OFFLINE = "오프라인 규칙 엔진 (데모 모드)"
@@ -391,26 +391,51 @@ def build_v3_prompt(
     summary: dict[str, Any],
     policy_context: str = "",
 ) -> str:
-    """Construct the v3 Zero-Hallucination strategy generation prompt."""
+    """Construct a compact v3 Zero-Hallucination strategy generation prompt."""
     under = summary.get("underperforming_segments", {})
     payload = {
         "overall_kpi": summary.get("overall_kpi", {}),
-        "by_region": summary.get("by_region", []),
-        "by_category": summary.get("by_category", []),
-        "by_region_category": summary.get("by_region_category", []),
         "margin_erosion_by_sub_category": under.get("margin_erosion", {}).get(
             "by_sub_category", []
-        ),
-        "top_multi_flag_critical": under.get("multi_flag_critical", [])[:5],
-        "top_target_miss": under.get("target_miss", [])[:5],
+        )[:4],
+        "top_multi_flag_critical": under.get("multi_flag_critical", [])[:3],
+        "top_target_miss": under.get("target_miss", [])[:3],
         "top_mom_drop_segments": under.get("mom_drop", {}).get(
             "by_region_category_month", []
-        )[:5],
-        "top_mom_drop_monthly": under.get("mom_drop", {}).get(
-            "monthly_overall", []
         )[:3],
     }
-    schema_hint = json.dumps(StrategyPlan.model_json_schema(), ensure_ascii=False)
+    json_template = {
+        "executive_diagnosis": "전체 매출·영업이익·목표달성률·할인 리스크 핵심 진단 (한국어)",
+        "strategies": [
+            {
+                "priority": 1,
+                "target_segment": "매칭된 구간명 (예: 가구 > 테이블 또는 2015-01 | 동부 > IT 기기)",
+                "issue_type": "Margin Erosion | Target Miss | MoM Drop",
+                "root_cause": "입력 JSON의 정확한 수치 2개 이상 인용한 원인 분석 (한국어)",
+                "action_plan": {
+                    "actions": ["구체 실행 액션 1", "구체 실행 액션 2"],
+                    "recommended_discount_cap_pct": 15.0,
+                    "owner": "담당 부서/팀",
+                    "expected_sales_recovery": 10000.0,
+                    "expected_profit_recovery": 5000.0,
+                    "expected_impact_summary": "기대 효과 요약 (한국어)",
+                },
+                "cited_metrics": {
+                    "sales": 0.0,
+                    "profit": 0.0,
+                    "profit_margin_pct": 0.0,
+                    "avg_discount_pct": 0.0,
+                    "target_sales": None,
+                    "achievement_rate_pct": None,
+                    "mom_growth_pct": None,
+                    "year_month": None,
+                    "region": None,
+                    "category": None,
+                    "sub_category": None,
+                },
+            }
+        ],
+    }
     policy_block = (
         f"\n참고 사내 영업 정책 및 턴어라운드 사례 (반드시 한국어 실행 과제에 반영):\n{policy_context}\n"
         if policy_context
@@ -418,22 +443,23 @@ def build_v3_prompt(
     )
     return (
         "당신은 B2B/리테일 영업 성과 진단 수석 컨설턴트입니다.\n"
-        "아래 M2 Python 계산 JSON과 사내 정책 문서를 근거로 4요소 영업 전략을 순수 JSON으로 생성하세요.\n"
+        "아래 M2 Python 계산 JSON과 사내 정책 문서를 근거로 우선순위 3~5개의 영업 전략을 생성하세요.\n"
+        "가능하면 Margin Erosion, Target Miss, MoM Drop 유형을 균형 있게 포함하고 순수 JSON만 출력하세요.\n"
         "규칙:\n"
         "1. 수치 환각 절대 금지: root_cause와 cited_metrics에는 입력 JSON에 실재하는 정확한 수치만 인용하세요.\n"
         "2. target_segment에는 매칭된 구간명(예: '가구 > 테이블', '2015-01 | 동부 > IT 기기')을 반드시 포함하세요.\n"
-        "3. issue_type은 'Target Miss', 'Margin Erosion', 'MoM Drop' 중 하나만 사용하세요.\n"
-        "4. action_plan에는 구체 실행 액션 목록(actions), recommended_discount_cap_pct(0~50), owner, "
-        "expected_sales_recovery, expected_profit_recovery, expected_impact_summary를 반드시 포함하세요.\n"
+        "3. issue_type은 'Margin Erosion', 'Target Miss', 'MoM Drop' 중 하나만 사용하세요.\n"
+        "4. action_plan의 recommended_discount_cap_pct는 0~50 범위, expected_sales_recovery/expected_profit_recovery는 0 이상 숫자로 작성하세요.\n"
         f"{policy_block}"
-        f"5. 출력은 반드시 다음 Pydantic JSON 스키마를 준수하는 순수 JSON 객체여야 합니다:\n{schema_hint}\n\n"
+        f"5. 출력 JSON 구조 예시 (주석/설명 없이 순수 JSON 객체만 출력):\n"
+        f"{json.dumps(json_template, ensure_ascii=False)}\n\n"
         f"입력 M2 분석 JSON:\n{json.dumps(payload, ensure_ascii=False)}"
     )
 
 
 def _extract_json_object(raw_text: str) -> dict[str, Any]:
-    """Extract a JSON object from raw LLM response text (handling fenced blocks)."""
-    text = raw_text.strip()
+    """Extract a JSON object from raw LLM response text (stripping <think> and fences)."""
+    text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
     fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
     if fence_match:
         text = fence_match.group(1)
@@ -469,9 +495,9 @@ def _call_nvidia_nim_api(
     errors: list[str] = []
     for model_id in candidates:
         try:
-            completion = client.chat.completions.create(
-                model=model_id,
-                messages=[
+            request_kwargs: dict[str, Any] = {
+                "model": model_id,
+                "messages": [
                     {
                         "role": "system",
                         "content": (
@@ -482,10 +508,15 @@ def _call_nvidia_nim_api(
                     },
                     {"role": "user", "content": prompt},
                 ],
-                temperature=0.1,
-                max_tokens=3000,
-                timeout=timeout,
-            )
+                "temperature": 0.1,
+                "max_tokens": 2400,
+                "timeout": timeout,
+            }
+            if "nemotron" in model_id.lower():
+                request_kwargs["extra_body"] = {
+                    "chat_template_kwargs": {"enable_thinking": False}
+                }
+            completion = client.chat.completions.create(**request_kwargs)
             content = completion.choices[0].message.content or ""
             return _extract_json_object(content), model_id
         except Exception as exc:
@@ -854,6 +885,20 @@ def _generate_offline_strategies(
     )
 
 
+def _parse_float(value: Any, default: float) -> float:
+    """Safely parse numeric LLM values (including strings like '15%' or '$1,200')."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, str):
+        cleaned = re.sub(r"[^0-9.\-]", "", value)
+        if cleaned and cleaned not in ("-", ".", "-."):
+            try:
+                return float(cleaned)
+            except ValueError:
+                pass
+    return default
+
+
 def _normalize_llm_plan_payload(
     raw_json: dict[str, Any],
     execution_mode: ExecutionMode,
@@ -861,8 +906,43 @@ def _normalize_llm_plan_payload(
     source_label: str,
     model_name: str | None = None,
 ) -> dict[str, Any]:
-    """Ensure required top-level metadata fields exist before Pydantic validation."""
+    """Ensure required top-level metadata and item action_plan fields conform to schema."""
     raw_strategies = raw_json.get("strategies") or []
+    if isinstance(raw_strategies, list):
+        for idx, item in enumerate(raw_strategies, start=1):
+            if not isinstance(item, dict):
+                continue
+            item.setdefault("priority", idx)
+            ap = item.get("action_plan")
+            if not isinstance(ap, dict):
+                ap = {}
+                item["action_plan"] = ap
+            actions = ap.get("actions")
+            if isinstance(actions, str):
+                ap["actions"] = [actions.strip()] if actions.strip() else []
+            elif isinstance(actions, list):
+                ap["actions"] = [str(a).strip() for a in actions if str(a).strip()]
+            else:
+                ap["actions"] = []
+            if not ap["actions"]:
+                ap["actions"] = ["할인 상한 적용 및 수익성 중심 영업 관리 강화"]
+
+            cap = _parse_float(ap.get("recommended_discount_cap_pct"), 15.0)
+            ap["recommended_discount_cap_pct"] = max(0.0, min(50.0, cap))
+            ap["expected_sales_recovery"] = max(
+                0.0, _parse_float(ap.get("expected_sales_recovery"), 0.0)
+            )
+            ap["expected_profit_recovery"] = max(
+                0.0, _parse_float(ap.get("expected_profit_recovery"), 0.0)
+            )
+            if not str(ap.get("owner") or "").strip():
+                ap["owner"] = "영업기획팀"
+            if not str(ap.get("expected_impact_summary") or "").strip():
+                ap["expected_impact_summary"] = "할인 통제 및 수익성 정상화 기대"
+
+    if not str(raw_json.get("executive_diagnosis") or "").strip():
+        raw_json["executive_diagnosis"] = "AI 기반 영업 성과 및 저성과 구간 진단 결과입니다."
+
     raw_json["execution_mode"] = execution_mode
     raw_json["engine_mode"] = engine_mode
     raw_json["model_name"] = model_name
