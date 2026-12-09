@@ -346,3 +346,17 @@ def test_app_safe_upload_loader_rejects_bad_csv_without_crash() -> None:
     assert df2 is None
     assert rep2 is None
     assert err2 is not None and "비어 있습니다" in err2
+
+
+def test_offline_strategy_without_targets_avoids_none_percent(tmp_path: Path) -> None:
+    summary = _load_real_summary()
+    summary["overall_kpi"]["overall_achievement_rate_pct"] = None
+    summary["overall_kpi"]["total_target_sales"] = None
+
+    plan = generate_strategy_plan(
+        summary=summary,
+        output_path=tmp_path / "no_targets_plan.json",
+        offline=True,
+    )
+    assert "None%" not in plan.executive_diagnosis
+    assert "산출 불가" in plan.executive_diagnosis

@@ -157,10 +157,20 @@ def _inject_custom_css() -> None:
           html, body, [class*="css"] {
             font-family: 'Pretendard', 'Noto Sans KR', 'Malgun Gothic', sans-serif !important;
           }
-          .block-container {
-            padding-top: 1.15rem !important;
-            padding-bottom: 2rem !important;
+          .block-container,
+          [data-testid="stMainBlockContainer"] {
+            padding-top: 4.25rem !important;
+            padding-bottom: 2.5rem !important;
+            padding-left: 2rem !important;
+            padding-right: 2rem !important;
             max-width: 1380px;
+          }
+          header[data-testid="stHeader"] {
+            background: rgba(248, 250, 252, 0.92);
+            backdrop-filter: blur(6px);
+          }
+          .exec-header-wrap {
+            margin-top: 4px;
           }
           .exec-title {
             font-size: 1.65rem;
@@ -169,6 +179,16 @@ def _inject_custom_css() -> None:
             letter-spacing: -0.02em;
             margin: 0;
             line-height: 1.25;
+          }
+          @media (max-width: 960px) {
+            .block-container,
+            [data-testid="stMainBlockContainer"] {
+              padding-left: 1rem !important;
+              padding-right: 1rem !important;
+            }
+            .kpi-value {
+              font-size: 1.3rem !important;
+            }
           }
           .exec-subtitle {
             font-size: 0.88rem;
@@ -626,7 +646,7 @@ def _render_welcome_screen(error_msg: str | None = None) -> None:
         <style>
           .welcome-wrap {
             max-width: 960px;
-            margin: 0.4rem auto 1.2rem auto;
+            margin: 0.25rem auto 1.5rem auto;
           }
           .welcome-hero {
             background: linear-gradient(135deg, #FFFFFF 0%, #F0F7FF 100%);
@@ -692,6 +712,11 @@ def _render_welcome_screen(error_msg: str | None = None) -> None:
             font-size: 0.8rem;
             color: #64748B;
             line-height: 1.45;
+          }
+          @media (max-width: 900px) {
+            .welcome-steps {
+              grid-template-columns: 1fr;
+            }
           }
         </style>
         """,
@@ -1131,11 +1156,15 @@ def main() -> None:
     report_pdf_bytes: bytes | None = st.session_state.get("report_pdf_bytes")
 
     # Single-row Executive Header with fixed 1-click PDF & HTML Download buttons
-    hdr_left, hdr_pdf, hdr_html = st.columns([5, 1.6, 1.4])
+    hdr_left, hdr_pdf, hdr_html = st.columns(
+        [4.6, 1.8, 1.4], vertical_alignment="center"
+    )
     with hdr_left:
         st.markdown(
+            "<div class='exec-header-wrap'>"
             "<div class='exec-title'>📊 AI 영업성과 분석 에이전트</div>"
-            "<div class='exec-subtitle'>데이터 정합성 검증 · 3중 저성과 탐지 · 수치 근거 검증 기반 실행 과제 도출</div>",
+            "<div class='exec-subtitle'>데이터 정합성 검증 · 3중 저성과 탐지 · 수치 근거 검증 기반 실행 과제 도출</div>"
+            "</div>",
             unsafe_allow_html=True,
         )
     with hdr_pdf:
@@ -1162,7 +1191,7 @@ def main() -> None:
 
     # Compact Automation Status Strip + Refresh button
     pipeline_status = load_pipeline_status(DEFAULT_STATUS_PATH)
-    st_col, ref_col = st.columns([5.2, 1.3])
+    st_col, ref_col = st.columns([5.2, 1.3], vertical_alignment="center")
     with st_col:
         if pipeline_status:
             status_state = pipeline_status.get("status", "unknown")

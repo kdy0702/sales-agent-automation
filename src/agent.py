@@ -694,11 +694,18 @@ def _generate_offline_strategies(
 
     kpi = summary.get("overall_kpi", {})
     counts = under.get("summary_counts", {})
+    margin_val = kpi.get("overall_profit_margin_pct")
+    margin_text = f"{margin_val}%" if margin_val is not None else "산출 불가"
+    ach_val = kpi.get("overall_achievement_rate_pct")
+    ach_text = (
+        f"목표 달성률 {ach_val}%"
+        if ach_val is not None
+        else "목표 미설정(달성률 산출 불가)"
+    )
     exec_diag = (
         f"전사 누적 매출액 {_fmt_money(float(kpi.get('total_sales', 0.0)))}, "
         f"총 영업이익 {_fmt_money(float(kpi.get('total_profit', 0.0)))}("
-        f"영업이익률 {kpi.get('overall_profit_margin_pct')}%), 목표 달성률 "
-        f"{kpi.get('overall_achievement_rate_pct')}%로 외형 대비 할인 과다("
+        f"영업이익률 {margin_text}), {ach_text}로 외형 대비 할인 과다("
         f"평균 할인율 {kpi.get('avg_discount_pct')}%)에 따른 수익성 누수가 핵심 위험 요인입니다. "
         f"3중 저성과 탐지 결과 목표 미달 {counts.get('target_miss_count', 0)}건, "
         f"할인 수익성 악화 세부 품목 {counts.get('margin_erosion_sub_category_count', 0)}개·"
