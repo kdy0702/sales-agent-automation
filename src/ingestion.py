@@ -58,12 +58,53 @@ class MissingRequiredColumnsError(ValueError):
         )
 
 
+def resolve_csv_path(path: str | Path) -> Path:
+    """Resolve a CSV path with case-insensitive fallback for Linux/Streamlit Cloud."""
+    raw = Path(path)
+    if raw.exists():
+        return raw
+
+    project_root = Path(__file__).resolve().parent.parent
+    search_roots = [raw] if raw.is_absolute() else [Path.cwd() / raw, project_root / raw]
+
+    for candidate in search_roots:
+        if candidate.exists():
+            return candidate
+
+        # Walk directory components case-insensitively from anchor or root
+        anchor = Path(candidate.anchor) if candidate.anchor else Path("/")
+        rel_parts = candidate.parts[1:] if candidate.anchor else candidate.parts
+        cur = anchor
+        matched = True
+        for part in rel_parts:
+            if not cur.is_dir():
+                matched = False
+                break
+            exact = cur / part
+            if exact.exists():
+                cur = exact
+                continue
+            lower_target = part.lower()
+            found = next(
+                (entry for entry in cur.iterdir() if entry.name.lower() == lower_target),
+                None,
+            )
+            if found is None:
+                matched = False
+                break
+            cur = found
+        if matched and cur.exists():
+            return cur
+
+    return raw
+
+
 def load_csv_with_fallback(
     path: str | Path,
     encodings: Sequence[str] = ENCODINGS_FALLBACK,
 ) -> tuple[pd.DataFrame, str]:
     """Load a CSV file by trying candidate encodings sequentially."""
-    file_path = Path(path)
+    file_path = resolve_csv_path(path)
     if not file_path.exists():
         raise FileNotFoundError(f"CSV file not found: {file_path}")
 

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from src.app import load_pipeline_status
+from src.ingestion import resolve_csv_path
 from src.pipeline import run_full_pipeline
 from src.report_generator import generate_executive_report, generate_pdf_report
 
@@ -143,3 +144,19 @@ def test_app_load_pipeline_status_helper(tmp_path: Path) -> None:
     valid_path.write_text(json.dumps(payload), encoding="utf-8")
     loaded = load_pipeline_status(valid_path)
     assert loaded == payload
+
+
+def test_resolve_csv_path_handles_case_mismatch(tmp_path: Path) -> None:
+    resolved_default = resolve_csv_path("data/Sample - Superstore.csv")
+    assert resolved_default.exists()
+
+    sub_dir = tmp_path / "MixedCaseDir"
+    sub_dir.mkdir()
+    csv_file = sub_dir / "SalesFile.csv"
+    csv_file.write_text("a,b\n1,2\n", encoding="utf-8")
+
+    resolved_tmp = resolve_csv_path(tmp_path / "mixedcasedir" / "salesfile.csv")
+    assert resolved_tmp.exists()
+
+    missing = tmp_path / "does_not_exist" / "missing.csv"
+    assert resolve_csv_path(missing) == missing

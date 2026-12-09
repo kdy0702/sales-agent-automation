@@ -28,6 +28,7 @@ from src.ingestion import (
     ingest_data,
     load_and_validate_sales,
     load_and_validate_targets,
+    resolve_csv_path,
 )
 from src.localization import (
     ko_category,
@@ -40,8 +41,8 @@ from src.localization import (
 )
 from src.report_generator import generate_executive_report, generate_pdf_report
 
-DEFAULT_SALES_PATH = PROJECT_ROOT / "data" / "Sample - Superstore.csv"
-DEFAULT_TARGETS_PATH = PROJECT_ROOT / "data" / "monthly_targets.csv"
+DEFAULT_SALES_PATH = resolve_csv_path(PROJECT_ROOT / "data" / "Sample - Superstore.csv")
+DEFAULT_TARGETS_PATH = resolve_csv_path(PROJECT_ROOT / "data" / "monthly_targets.csv")
 DEFAULT_STRATEGY_PATH = PROJECT_ROOT / "outputs" / "strategy_plan.json"
 DEFAULT_REPORT_PATH = PROJECT_ROOT / "outputs" / "executive_sales_report.html"
 DEFAULT_PDF_PATH = PROJECT_ROOT / "outputs" / "executive_sales_report.pdf"
@@ -594,6 +595,261 @@ def _localize_underperformance_df(rows: list[dict[str, Any]], mode: str) -> pd.D
     return pd.DataFrame(records)
 
 
+def _clear_loaded_data() -> None:
+    """Reset uploaded/sample dataset state and return to welcome landing screen."""
+    import streamlit as st
+
+    for key in (
+        "use_sample_data",
+        "uploaded_sales_bytes",
+        "uploaded_sales_name",
+        "uploaded_targets_bytes",
+        "uploaded_targets_name",
+        "active_data_signature",
+        "strategy_plan",
+        "report_html",
+        "report_pdf_bytes",
+        "filter_years",
+        "filter_months",
+        "filter_regions",
+        "filter_categories",
+    ):
+        st.session_state.pop(key, None)
+
+
+def _render_welcome_screen(error_msg: str | None = None) -> None:
+    """Render an illustrated SaaS landing screen when no CSV has been uploaded yet."""
+    import streamlit as st
+
+    st.markdown(
+        """
+        <style>
+          .welcome-wrap {
+            max-width: 960px;
+            margin: 0.4rem auto 1.2rem auto;
+          }
+          .welcome-hero {
+            background: linear-gradient(135deg, #FFFFFF 0%, #F0F7FF 100%);
+            border: 1px solid #DBEAFE;
+            border-radius: 18px;
+            padding: 28px 32px;
+            box-shadow: 0 8px 28px rgba(15, 39, 68, 0.07);
+            text-align: center;
+          }
+          .welcome-badge {
+            display: inline-block;
+            background: #EFF6FF;
+            color: #1D4ED8;
+            border: 1px solid #BFDBFE;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 700;
+            margin-bottom: 12px;
+          }
+          .welcome-title {
+            font-size: 1.85rem;
+            font-weight: 800;
+            color: #0F2744;
+            letter-spacing: -0.025em;
+            margin: 4px 0 10px 0;
+            line-height: 1.3;
+          }
+          .welcome-desc {
+            font-size: 0.96rem;
+            color: #475569;
+            margin: 0 auto 18px auto;
+            max-width: 680px;
+            line-height: 1.6;
+          }
+          .welcome-steps {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 14px;
+            margin-top: 18px;
+            text-align: left;
+          }
+          .welcome-step {
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-top: 3px solid #1D4ED8;
+            border-radius: 12px;
+            padding: 14px 16px;
+          }
+          .welcome-step-num {
+            font-size: 0.74rem;
+            font-weight: 800;
+            color: #1D4ED8;
+            margin-bottom: 4px;
+          }
+          .welcome-step-title {
+            font-size: 0.92rem;
+            font-weight: 700;
+            color: #0F172A;
+            margin-bottom: 4px;
+          }
+          .welcome-step-body {
+            font-size: 0.8rem;
+            color: #64748B;
+            line-height: 1.45;
+          }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    illustration_svg = (
+        '<svg viewBox="0 0 640 210" width="100%" style="max-width:560px;height:auto;margin:4px auto 10px auto;display:block;" xmlns="http://www.w3.org/2000/svg">'
+        '<defs><linearGradient id="bgCard" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0%" stop-color="#0F2744"/><stop offset="100%" stop-color="#1E3A8A"/></linearGradient></defs>'
+        '<rect x="14" y="12" width="612" height="186" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>'
+        '<rect x="30" y="28" width="170" height="52" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>'
+        '<rect x="44" y="40" width="68" height="8" rx="4" fill="#94A3B8"/>'
+        '<rect x="44" y="56" width="112" height="12" rx="4" fill="#0F2744"/>'
+        '<rect x="214" y="28" width="170" height="52" rx="10" fill="#ECFDF5" stroke="#A7F3D0"/>'
+        '<rect x="228" y="40" width="76" height="8" rx="4" fill="#059669"/>'
+        '<rect x="228" y="56" width="102" height="12" rx="4" fill="#047857"/>'
+        '<rect x="398" y="28" width="212" height="154" rx="12" fill="url(#bgCard)"/>'
+        '<text x="418" y="56" fill="#93C5FD" font-size="11" font-weight="700" font-family="sans-serif">임원 보고서 · PDF 자동 생성</text>'
+        '<rect x="418" y="70" width="172" height="8" rx="4" fill="#60A5FA" opacity="0.7"/>'
+        '<rect x="418" y="86" width="142" height="8" rx="4" fill="#E2E8F0" opacity="0.55"/>'
+        '<rect x="418" y="102" width="156" height="8" rx="4" fill="#E2E8F0" opacity="0.45"/>'
+        '<rect x="418" y="126" width="128" height="28" rx="14" fill="#10B981"/>'
+        '<text x="434" y="144" fill="#FFFFFF" font-size="11" font-weight="700" font-family="sans-serif">✓ 수치 근거 검증 완료</text>'
+        '<rect x="30" y="92" width="354" height="90" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>'
+        '<rect x="52" y="140" width="28" height="30" rx="4" fill="#93C5FD"/>'
+        '<rect x="92" y="124" width="28" height="46" rx="4" fill="#3B82F6"/>'
+        '<rect x="132" y="110" width="28" height="60" rx="4" fill="#2563EB"/>'
+        '<rect x="172" y="148" width="28" height="22" rx="4" fill="#EF4444"/>'
+        '<rect x="212" y="118" width="28" height="52" rx="4" fill="#2563EB"/>'
+        '<rect x="252" y="102" width="28" height="68" rx="4" fill="#1D4ED8"/>'
+        '<rect x="292" y="132" width="28" height="38" rx="4" fill="#F59E0B"/>'
+        '<path d="M66 134 L106 118 L146 104 L186 142 L226 112 L266 96 L306 124" fill="none" stroke="#059669" stroke-width="2.5" stroke-linecap="round"/>'
+        '<circle cx="186" cy="142" r="5" fill="#DC2626" stroke="#FFFFFF" stroke-width="1.5"/>'
+        '</svg>'
+    )
+
+    st.markdown(
+        f"""
+        <div class="welcome-wrap">
+          <div class="welcome-hero">
+            <div class="welcome-badge">📊 AI 영업성과 분석 에이전트 · 데이터 기반 의사결정</div>
+            {illustration_svg}
+            <div class="welcome-title">영업 실적 CSV 파일을 업로드하면<br/>AI가 3초 만에 성과를 진단합니다</div>
+            <div class="welcome-desc">
+              복잡한 엑셀 취합 없이 매출·이익 데이터를 올리면 <strong>목표 미달 · 할인 수익성 악화(허수 매출) · 전월 대비 급락</strong> 구간을
+              자동으로 탐지하고, 수치 근거가 검증된 실행 과제와 임원 보고서(PDF)까지 한 번에 생성합니다.
+            </div>
+            <div class="welcome-steps">
+              <div class="welcome-step">
+                <div class="welcome-step-num">STEP 01 · 데이터 정합성 검증</div>
+                <div class="welcome-step-title">인코딩 · 결측 · 이상치 방어</div>
+                <div class="welcome-step-body">UTF-8/CP1252 자동 인식, 날짜·음수 수량·할인율 오류를 안전하게 걸러냅니다.</div>
+              </div>
+              <div class="welcome-step">
+                <div class="welcome-step-num">STEP 02 · 3중 리스크 진단</div>
+                <div class="welcome-step-title">허수 매출 · 저성과 자동 포착</div>
+                <div class="welcome-step-body">고할인(20% 이상) 적자 품목과 목표 80% 미만 구간을 즉시 시각화합니다.</div>
+              </div>
+              <div class="welcome-step">
+                <div class="welcome-step-num">STEP 03 · 실행 과제 &amp; PDF</div>
+                <div class="welcome-step-title">수치 근거 검증 보고서</div>
+                <div class="welcome-step-body">파이썬 실측 수치와 대조 검증된 실행 과제 및 임원용 PDF를 즉시 다운로드합니다.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    if error_msg:
+        st.error(error_msg)
+
+    _, center_col, _ = st.columns([1, 2.4, 1])
+    with center_col:
+        welcome_sales = st.file_uploader(
+            "여기에 영업 실적 CSV 파일을 드래그하거나 선택하세요",
+            type=["csv"],
+            key="welcome_sales_uploader",
+        )
+        with st.expander("월간 목표 매출 CSV도 함께 업로드하기 (선택)", expanded=False):
+            welcome_targets = st.file_uploader(
+                "목표 매출 CSV (Year-Month, Region, Category, Target_Sales)",
+                type=["csv"],
+                key="welcome_targets_uploader",
+            )
+
+        if welcome_sales is not None:
+            sales_bytes = welcome_sales.getvalue()
+            s_df, _, s_err = load_uploaded_csv_safely(
+                sales_bytes, welcome_sales.name, kind="sales"
+            )
+            if s_err or s_df is None:
+                st.error(s_err or "업로드된 CSV 파일을 처리할 수 없습니다.")
+            else:
+                st.session_state["uploaded_sales_bytes"] = sales_bytes
+                st.session_state["uploaded_sales_name"] = welcome_sales.name
+                if welcome_targets is not None:
+                    t_bytes = welcome_targets.getvalue()
+                    t_df, _, t_err = load_uploaded_csv_safely(
+                        t_bytes, welcome_targets.name, kind="targets"
+                    )
+                    if t_err or t_df is None:
+                        st.warning(f"목표 CSV를 건너뛰었습니다: {t_err}")
+                    else:
+                        st.session_state["uploaded_targets_bytes"] = t_bytes
+                        st.session_state["uploaded_targets_name"] = welcome_targets.name
+                for cache_key in (
+                    "active_data_signature",
+                    "strategy_plan",
+                    "report_html",
+                    "report_pdf_bytes",
+                    "filter_years",
+                    "filter_months",
+                    "filter_regions",
+                    "filter_categories",
+                ):
+                    st.session_state.pop(cache_key, None)
+                st.rerun()
+
+        sample_path = resolve_csv_path(DEFAULT_SALES_PATH)
+        if st.button(
+            "🚀 기본 샘플 데이터(Superstore)로 바로 체험하기",
+            type="primary",
+            use_container_width=True,
+            key="welcome_sample_btn",
+        ):
+            if not sample_path.exists():
+                st.error(
+                    "기본 샘플 데이터(Sample - Superstore.csv)를 찾을 수 없습니다. "
+                    "위의 파일 업로더를 통해 CSV 파일을 직접 업로드해 주세요."
+                )
+            else:
+                st.session_state["use_sample_data"] = True
+                for cache_key in (
+                    "uploaded_sales_bytes",
+                    "uploaded_sales_name",
+                    "uploaded_targets_bytes",
+                    "uploaded_targets_name",
+                    "active_data_signature",
+                    "strategy_plan",
+                    "report_html",
+                    "report_pdf_bytes",
+                    "filter_years",
+                    "filter_months",
+                    "filter_regions",
+                    "filter_categories",
+                ):
+                    st.session_state.pop(cache_key, None)
+                st.rerun()
+
+        st.caption(
+            "필수 컬럼 안내: `Order ID`, `Order Date`, `Region`, `Category`, `Sub-Category`, "
+            "`Sales`, `Quantity`, `Discount`, `Profit`"
+        )
+
+
 def main() -> None:
     """Run the Streamlit executive dashboard application."""
     import streamlit as st
@@ -606,39 +862,103 @@ def main() -> None:
     )
     _inject_custom_css()
 
-    # Load base data safely before rendering header & sidebar
+    has_uploaded_sales = "uploaded_sales_bytes" in st.session_state
+    use_sample = bool(st.session_state.get("use_sample_data", False))
+
+    if not has_uploaded_sales and not use_sample:
+        with st.sidebar:
+            st.header("시작 안내")
+            st.info(
+                "중앙 화면에서 영업 실적 CSV를 업로드하거나 "
+                "'기본 샘플 데이터로 바로 체험하기'를 눌러 분석을 시작하세요."
+            )
+            sample_path = resolve_csv_path(DEFAULT_SALES_PATH)
+            if sample_path.exists() and st.button(
+                "샘플 데이터 바로 열기", use_container_width=True, key="sb_sample_btn"
+            ):
+                st.session_state["use_sample_data"] = True
+                st.rerun()
+        _render_welcome_screen()
+        return
+
+    # Load active dataset from session_state (uploaded bytes or sample Superstore CSV)
+    sales_df: pd.DataFrame | None = None
+    targets_df: pd.DataFrame | None = None
+    validation_report: dict[str, Any] = {}
+    source_label = "Sample - Superstore.csv"
+
     with st.sidebar:
         st.header("데이터 및 분석 설정")
-        sales_df: pd.DataFrame | None = None
-        targets_df: pd.DataFrame | None = None
-        validation_report: dict[str, Any] = {}
+        st.button(
+            "🏠 초기 화면으로 돌아가기",
+            on_click=_clear_loaded_data,
+            use_container_width=True,
+            key="back_to_welcome_btn",
+        )
 
         with st.expander("다른 영업 데이터 파일 업로드하기", expanded=False):
             uploaded_sales = st.file_uploader(
-                "매출 데이터 CSV (미선택 시 기본 데이터 자동 분석)", type=["csv"]
+                "새 매출 데이터 CSV 업로드", type=["csv"], key="sidebar_sales_uploader"
             )
             uploaded_targets = st.file_uploader(
-                "월간 목표 매출 CSV (선택)", type=["csv"]
+                "새 목표 매출 CSV 업로드 (선택)", type=["csv"], key="sidebar_targets_uploader"
             )
 
         if uploaded_sales is not None:
-            s_df, s_rep, s_err = load_uploaded_csv_safely(
-                uploaded_sales.getvalue(), uploaded_sales.name, kind="sales"
-            )
-            if s_err:
-                st.error(s_err)
-                st.info("기본 영업 데이터로 안전하게 대체 분석합니다.")
-            else:
-                sales_df = s_df
-                validation_report = s_rep or {}
+            s_bytes = uploaded_sales.getvalue()
+            if s_bytes != st.session_state.get("uploaded_sales_bytes"):
+                s_df, s_rep, s_err = load_uploaded_csv_safely(
+                    s_bytes, uploaded_sales.name, kind="sales"
+                )
+                if s_err:
+                    st.error(s_err)
+                    st.info("기존 분석 데이터를 유지합니다.")
+                else:
+                    st.session_state["uploaded_sales_bytes"] = s_bytes
+                    st.session_state["uploaded_sales_name"] = uploaded_sales.name
+                    st.session_state.pop("filter_years", None)
+                    st.session_state.pop("filter_months", None)
+                    st.session_state.pop("filter_regions", None)
+                    st.session_state.pop("filter_categories", None)
+                    sales_df = s_df
+                    validation_report = s_rep or {}
 
         if uploaded_targets is not None:
-            t_df, t_rep, t_err = load_uploaded_csv_safely(
-                uploaded_targets.getvalue(), uploaded_targets.name, kind="targets"
+            t_bytes = uploaded_targets.getvalue()
+            if t_bytes != st.session_state.get("uploaded_targets_bytes"):
+                t_df, t_rep, t_err = load_uploaded_csv_safely(
+                    t_bytes, uploaded_targets.name, kind="targets"
+                )
+                if t_err:
+                    st.error(t_err)
+                else:
+                    st.session_state["uploaded_targets_bytes"] = t_bytes
+                    st.session_state["uploaded_targets_name"] = uploaded_targets.name
+                    targets_df = t_df
+
+        if sales_df is None and "uploaded_sales_bytes" in st.session_state:
+            s_df, s_rep, s_err = load_uploaded_csv_safely(
+                st.session_state["uploaded_sales_bytes"],
+                st.session_state.get("uploaded_sales_name", "uploaded_sales.csv"),
+                kind="sales",
             )
-            if t_err:
-                st.error(t_err)
-            else:
+            if s_err or s_df is None:
+                _clear_loaded_data()
+                _render_welcome_screen(error_msg=s_err)
+                return
+            sales_df = s_df
+            validation_report = s_rep or {}
+            source_label = st.session_state.get(
+                "uploaded_sales_name", "uploaded_sales.csv"
+            )
+
+        if targets_df is None and "uploaded_targets_bytes" in st.session_state:
+            t_df, t_rep, t_err = load_uploaded_csv_safely(
+                st.session_state["uploaded_targets_bytes"],
+                st.session_state.get("uploaded_targets_name", "uploaded_targets.csv"),
+                kind="targets",
+            )
+            if not t_err and t_df is not None:
                 targets_df = t_df
                 if validation_report:
                     validation_report = {
@@ -652,15 +972,22 @@ def main() -> None:
                     }
 
         if sales_df is None:
-            default_targets = (
-                DEFAULT_TARGETS_PATH if DEFAULT_TARGETS_PATH.exists() else None
-            )
+            resolved_sales = resolve_csv_path(DEFAULT_SALES_PATH)
+            resolved_targets = resolve_csv_path(DEFAULT_TARGETS_PATH)
+            if not resolved_sales.exists():
+                _clear_loaded_data()
+                _render_welcome_screen(
+                    error_msg="기본 샘플 데이터 파일을 찾을 수 없습니다. CSV 파일을 직접 업로드해 주세요."
+                )
+                return
+            default_targets = resolved_targets if resolved_targets.exists() else None
             sales_df, fallback_targets, default_report = ingest_data(
-                sales_path=DEFAULT_SALES_PATH, targets_path=default_targets
+                sales_path=resolved_sales, targets_path=default_targets
             )
             if targets_df is None:
                 targets_df = fallback_targets
             validation_report = default_report
+            source_label = resolved_sales.name
 
         with st.expander("데이터 검증 리포트 보기", expanded=False):
             st.write(
@@ -737,9 +1064,18 @@ def main() -> None:
         filtered_sales, filtered_targets, validation_report=validation_report
     )
 
+    data_signature = (source_label, len(sales_df), len(filtered_sales))
+    dataset_changed = st.session_state.get("active_data_signature") != data_signature
+
     # Initialize or refresh M3 StrategyPlan & M4 HTML/PDF
-    if "strategy_plan" not in st.session_state:
-        if DEFAULT_STRATEGY_PATH.exists() and not run_strategy_btn:
+    if "strategy_plan" not in st.session_state or dataset_changed:
+        st.session_state["active_data_signature"] = data_signature
+        if (
+            DEFAULT_STRATEGY_PATH.exists()
+            and not run_strategy_btn
+            and "uploaded_sales_bytes" not in st.session_state
+            and len(filtered_sales) == len(sales_df)
+        ):
             try:
                 st.session_state["strategy_plan"] = StrategyPlan.model_validate_json(
                     DEFAULT_STRATEGY_PATH.read_text(encoding="utf-8")
@@ -767,7 +1103,7 @@ def main() -> None:
 
     strategy_plan: StrategyPlan = st.session_state["strategy_plan"]
 
-    if run_report_btn or "report_html" not in st.session_state:
+    if run_report_btn or "report_html" not in st.session_state or dataset_changed:
         html_content = generate_executive_report(
             summary=summary,
             strategy_plan=strategy_plan,
