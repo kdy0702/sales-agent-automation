@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>임원 보고용 월간 영업성과 분석 보고서</title>
+  <style>
+    :root {
+      --navy: #0f2744;
+      --slate: #334155;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --accent: #1d4ed8;
+      --danger: #b91c1c;
+      --danger-bg: #fef2f2;
+      --success: #047857;
+      --success-bg: #ecfdf5;
+      --warn: #b45309;
+      --warn-bg: #fffbeb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px;
+      font-family: "Pretendard", "Malgun Gothic", "Segoe UI", Arial, sans-serif;
+      color: #0f172a;
+      background: var(--bg);
+      line-height: 1.5;
+      font-size: 13px;
+    }
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 32px 36px;
+      box-shadow: 0 4px 20px rgba(15, 39, 68, 0.06);
+    }
+    header.report-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 3px solid var(--navy);
+      padding-bottom: 16px;
+      margin-bottom: 24px;
+    }
+    header h1 {
+      margin: 0 0 6px 0;
+      font-size: 22px;
+      color: var(--navy);
+      letter-spacing: -0.02em;
+    }
+    .meta-line {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    section {
+      margin-bottom: 28px;
+      break-inside: avoid;
+    }
+    h2.section-title {
+      font-size: 16px;
+      color: var(--navy);
+      border-left: 4px solid var(--accent);
+      padding-left: 10px;
+      margin: 0 0 12px 0;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    .kpi-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--navy);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+    .kpi-card.risk {
+      border-top-color: var(--danger);
+      background: #fffafa;
+    }
+    .kpi-label {
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .kpi-value {
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--navy);
+      margin: 4px 0;
+    }
+    .kpi-sub {
+      font-size: 11.5px;
+      color: var(--slate);
+    }
+    .diagnosis-box {
+      background: #f1f5f9;
+      border-left: 4px solid var(--navy);
+      padding: 12px 16px;
+      border-radius: 4px;
+      font-size: 12.5px;
+    }
+    .callout-phantom {
+      background: var(--danger-bg);
+      border: 1px solid #fecaca;
+      border-left: 5px solid var(--danger);
+      border-radius: 6px;
+      padding: 12px 16px;
+      margin-bottom: 14px;
+    }
+    .callout-phantom h3 {
+      margin: 0 0 6px 0;
+      font-size: 13.5px;
+      color: var(--danger);
+    }
+    .callout-phantom ul {
+      margin: 4px 0 0 18px;
+      padding: 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      margin-top: 6px;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: var(--navy);
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 11.5px;
+    }
+    td.num, th.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    tbody tr:nth-child(even) {
+      background: #f8fafc;
+    }
+    .risk-cell {
+      background: var(--danger-bg) !important;
+    }
+    .strong-cell {
+      background: var(--success-bg) !important;
+    }
+    .sub-metric {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+    .text-danger { color: var(--danger); }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge-success { background: var(--success-bg); color: var(--success); border: 1px solid #a7f3d0; }
+    .badge-danger { background: var(--danger-bg); color: var(--danger); border: 1px solid #fecaca; }
+    .badge-warn { background: var(--warn-bg); color: var(--warn); border: 1px solid #fde68a; }
+    .badge-info { background: #eff6ff; color: var(--accent); border: 1px solid #bfdbfe; }
+    .badge-neutral { background: #f1f5f9; color: var(--slate); border: 1px solid var(--border); }
+    .bar-track {
+      height: 4px;
+      background: #e2e8f0;
+      border-radius: 2px;
+      margin-top: 4px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      background: var(--accent);
+    }
+    ul.action-list {
+      margin: 0;
+      padding-left: 16px;
+    }
+    ul.action-list li {
+      margin-bottom: 3px;
+    }
+    footer.report-footer {
+      margin-top: 20px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+    }
+    @media print {
+      @page {
+        size: A4 landscape;
+        margin: 10mm;
+      }
+      body {
+        background: #ffffff;
+        padding: 0;
+        font-size: 11px;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .container {
+        max-width: 100%;
+        border: none;
+        box-shadow: none;
+        padding: 0;
+      }
+      section {
+        break-inside: avoid;
+      }
+      tr {
+        break-inside: avoid;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="report-header">
+      <div>
+        <h1>임원 보고용 월간 영업성과 분석 보고서</h1>
+        <div class="meta-line">
+          분석 기간: 2014-01-03 ~ 2017-12-30 (48개월) ·
+          유효 데이터: 9994건 / 전체 9994건 (제거 0건)
+        </div>
+      </div>
+      <div style="text-align:right;">
+        <span class='badge badge-success'>Grounding Verified (6/6)</span>
+        <div class="meta-line" style="margin-top:4px;">전략 모드: offline_rule_based · Prompt v3</div>
+      </div>
+    </header>
+
+    <section id="executive-summary">
+      <h2 class="section-title">1. Executive Summary</h2>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">총 매출 (Total Sales)</div>
+          <div class="kpi-value">$2,297,200.86</div>
+          <div class="kpi-sub">목표 $2,416,035.28 · 주문 5009건</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">목표 달성률 (Achievement)</div>
+          <div class="kpi-value">95.08%</div>
+          <div class="kpi-sub">Target Miss 구간 270건 (80% 미만)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">총 이익 / 이익률 (Profit &amp; Margin)</div>
+          <div class="kpi-value">$286,397.02</div>
+          <div class="kpi-sub">이익률 12.47% · 평균 할인 15.62%</div>
+        </div>
+        <div class="kpi-card risk">
+          <div class="kpi-label">저성과 경고 (Triple Alerts)</div>
+          <div class="kpi-value">632건</div>
+          <div class="kpi-sub">복합 위기 219건 · 마진훼손 127건</div>
+        </div>
+      </div>
+      <div class="diagnosis-box">
+        <strong>핵심 경영 진단:</strong> 전사 누적 매출 $2,297,200.86, 이익 $286,397.02(이익률 12.47%), 목표 달성률 95.08%로 외형 대비 할인 과다(평균 15.62%)에 따른 수익성 누수가 핵심 리스크입니다. 3중 저성과 탐지 결과 Target Miss 270건, Margin Erosion 소분류 4개/세그먼트 127건, 복합 위기 219건이 식별되었습니다.
+      </div>
+    </section>
+
+    <section id="monthly-trend">
+      <h2 class="section-title">2. 월별 매출 vs 목표 추이 및 이익률 요약 표 (최근 12개월)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>연월</th>
+            <th class="num">매출</th>
+            <th class="num">목표 매출</th>
+            <th class="num">달성률</th>
+            <th class="num">영업이익</th>
+            <th class="num">이익률</th>
+            <th class="num">평균 할인율</th>
+            <th class="num">MoM 증감률</th>
+            <th>3중 판정 상태</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>2017-01</strong></td><td class='num'>$43,971.37<div class='bar-track'><div class='bar-fill' style='width:37.1%'></div></div></td><td class='num'>$84,995.55</td><td class='num'>51.73%</td><td class='num'>$7,140.44</td><td class='num'>16.24%</td><td class='num'>16.13%</td><td class='num'>-54.67%</td><td><span class='badge badge-warn'>목표미달</span> <span class='badge badge-info'>MoM급락</span></td></tr><tr><td><strong>2017-02</strong></td><td class='num'>$20,301.13<div class='bar-track'><div class='bar-fill' style='width:17.1%'></div></div></td><td class='num'>$79,337.67</td><td class='num'>25.59%</td><td class='num'>$1,613.87</td><td class='num'>7.95%</td><td class='num'>18.20%</td><td class='num'>-53.83%</td><td><span class='badge badge-warn'>목표미달</span> <span class='badge badge-info'>MoM급락</span></td></tr><tr><td><strong>2017-03</strong></td><td class='num'>$58,872.35<div class='bar-track'><div class='bar-fill' style='width:49.7%'></div></div></td><td class='num'>$58,057.76</td><td class='num'>101.40%</td><td class='num'>$14,751.89</td><td class='num'>25.06%</td><td class='num'>13.08%</td><td class='num'>190.00%</td><td><span class='badge badge-neutral'>정상</span></td></tr><tr><td><strong>2017-04</strong></td><td class='num'>$36,521.54<div class='bar-track'><div class='bar-fill' style='width:30.8%'></div></div></td><td class='num'>$44,332.17</td><td class='num'>82.38%</td><td class='num'>$933.29</td><td class='num'>2.56%</td><td class='num'>19.44%</td><td class='num'>-37.96%</td><td><span class='badge badge-info'>MoM급락</span></td></tr><tr><td><strong>2017-05</strong></td><td class='num'>$44,261.11<div class='bar-track'><div class='bar-fill' style='width:37.4%'></div></div></td><td class='num'>$41,650.21</td><td class='num'>106.27%</td><td class='num'>$6,342.58</td><td class='num'>14.33%</td><td class='num'>15.24%</td><td class='num'>21.19%</td><td><span class='badge badge-neutral'>정상</span></td></tr><tr><td><strong>2017-06</strong></td><td class='num'>$52,981.73<div class='bar-track'><div class='bar-fill' style='width:44.7%'></div></div></td><td class='num'>$50,275.79</td><td class='num'>105.38%</td><td class='num'>$8,223.34</td><td class='num'>15.52%</td><td class='num'>17.19%</td><td class='num'>19.70%</td><td><span class='badge badge-neutral'>정상</span></td></tr><tr><td><strong>2017-07</strong></td><td class='num'>$45,264.42<div class='bar-track'><div class='bar-fill' style='width:38.2%'></div></div></td><td class='num'>$48,155.18</td><td class='num'>94.00%</td><td class='num'>$6,952.62</td><td class='num'>15.36%</td><td class='num'>14.00%</td><td class='num'>-14.57%</td><td><span class='badge badge-neutral'>정상</span></td></tr><tr><td><strong>2017-08</strong></td><td class='num'>$63,120.89<div class='bar-track'><div class='bar-fill' style='width:53.3%'></div></div></td><td class='num'>$51,302.61</td><td class='num'>123.04%</td><td class='num'>$9,040.96</td><td class='num'>14.32%</td><td class='num'>14.36%</td><td class='num'>39.45%</td><td><span class='badge badge-neutral'>정상</span></td></tr><tr><td><strong>2017-09</strong></td><td class='num'>$87,866.65<div class='bar-track'><div class='bar-fill' style='width:74.2%'></div></div></td><td class='num'>$58,092.13</td><td class='num'>151.25%</td><td class='num'>$10,991.56</td><td class='num'>12.51%</td><td class='num'>14.74%</td><td class='num'>39.20%</td><td><span class='badge badge-neutral'>정상</span></td></tr><tr><td><strong>2017-10</strong></td><td class='num'>$77,776.92<div class='bar-track'><div class='bar-fill' style='width:65.7%'></div></div></td><td class='num'>$70,650.71</td><td class='num'>110.09%</td><td class='num'>$9,275.28</td><td class='num'>11.93%</td><td class='num'>17.42%</td><td class='num'>-11.48%</td><td><span class='badge badge-neutral'>정상</span></td></tr><tr><td><strong>2017-11</strong></td><td class='num'>$118,447.82<div class='bar-track'><div class='bar-fill' style='width:100.0%'></div></div></td><td class='num'>$82,355.21</td><td class='num'>143.83%</td><td class='num'>$9,690.10</td><td class='num'>8.18%</td><td class='num'>16.10%</td><td class='num'>52.29%</td><td><span class='badge badge-neutral'>정상</span></td></tr><tr><td><strong>2017-12</strong></td><td class='num'>$83,829.32<div class='bar-track'><div class='bar-fill' style='width:70.8%'></div></div></td><td class='num'>$102,272.90</td><td class='num'>81.97%</td><td class='num'>$8,483.35</td><td class='num'>10.12%</td><td class='num'>14.66%</td><td class='num'>-29.23%</td><td><span class='badge badge-info'>MoM급락</span></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="region-category-matrix">
+      <h2 class="section-title">3. 지역·카테고리별 성과 매트릭스</h2>
+      <table><thead><tr><th>권역 (Region)</th><th colspan='1'>Furniture (매출 / 이익률 / 할인율)</th><th colspan='1'>Office Supplies (매출 / 이익률 / 할인율)</th><th colspan='1'>Technology (매출 / 이익률 / 할인율)</th><th>권역 합계</th></tr></thead><tbody><tr><td><strong>Central</strong></td><td class='risk-cell'><div><strong>$163,797.16</strong> <span class='badge badge-danger'>마진 훼손</span></div><div class='sub-metric'>이익 -$2,871.05 (-1.75%) · 할인 29.74% · 달성 93.47%</div></td><td class=''><div><strong>$167,026.42</strong></div><div class='sub-metric'>이익 $8,879.98 (5.32%) · 할인 25.27% · 달성 94.88%</div></td><td class='strong-cell'><div><strong>$170,416.31</strong></div><div class='sub-metric'>이익 $33,697.43 (19.77%) · 할인 13.31% · 달성 91.76%</div></td><td class='num'><strong>$501,239.89</strong><div class='sub-metric'>이익률 7.92% / 달성 93.34%</div></td></tr><tr><td><strong>East</strong></td><td class=''><div><strong>$208,291.20</strong></div><div class='sub-metric'>이익 $3,046.17 (1.46%) · 할인 15.41% · 달성 94.23%</div></td><td class='strong-cell'><div><strong>$205,516.05</strong></div><div class='sub-metric'>이익 $41,014.58 (19.96%) · 할인 14.29% · 달성 94.97%</div></td><td class='strong-cell'><div><strong>$264,973.98</strong></div><div class='sub-metric'>이익 $47,462.04 (17.91%) · 할인 14.34% · 달성 96.84%</div></td><td class='num'><strong>$678,781.24</strong><div class='sub-metric'>이익률 13.48% / 달성 95.46%</div></td></tr><tr><td><strong>South</strong></td><td class=''><div><strong>$117,298.68</strong></div><div class='sub-metric'>이익 $6,771.21 (5.77%) · 할인 12.15% · 달성 100.11%</div></td><td class='strong-cell'><div><strong>$125,651.31</strong></div><div class='sub-metric'>이익 $19,986.39 (15.91%) · 할인 16.74% · 달성 95.87%</div></td><td class=''><div><strong>$148,771.91</strong></div><div class='sub-metric'>이익 $19,991.83 (13.44%) · 할인 10.78% · 달성 98.12%</div></td><td class='num'><strong>$391,721.91</strong><div class='sub-metric'>이익률 11.93% / 달성 97.97%</div></td></tr><tr><td><strong>West</strong></td><td class=''><div><strong>$252,612.74</strong></div><div class='sub-metric'>이익 $11,504.95 (4.55%) · 할인 13.14% · 달성 96.07%</div></td><td class='strong-cell'><div><strong>$220,853.25</strong></div><div class='sub-metric'>이익 $52,609.85 (23.82%) · 할인 9.34% · 달성 94.97%</div></td><td class='strong-cell'><div><strong>$251,991.83</strong></div><div class='sub-metric'>이익 $44,303.65 (17.58%) · 할인 13.39% · 달성 92.44%</div></td><td class='num'><strong>$725,457.82</strong><div class='sub-metric'>이익률 14.94% / 달성 94.45%</div></td></tr></tbody></table>
+    </section>
+
+    <section id="underperforming-top5">
+      <h2 class="section-title">4. 3중 저성과 구간 Top 5 심층 진단 (허수 매출 집중 점검)</h2>
+      <div class="callout-phantom">
+        <h3>고할인(Discount &ge; 20%) 적자·저마진 '허수 매출 (Phantom Revenue)' 경고</h3>
+        <div>할인 남발로 외형 매출만 발생하고 실제 이익을 잠식하는 소분류 품목군입니다:</div>
+        <ul>
+          <li><strong>Furniture &gt; Tables</strong>: 매출 $206,965.53 | 평균 할인율 <span class='text-danger'>26.13%</span> | 이익 <span class='text-danger'>-$17,725.48</span> (이익률 -8.56%)</li><li><strong>Furniture &gt; Bookcases</strong>: 매출 $114,880.00 | 평균 할인율 <span class='text-danger'>21.11%</span> | 이익 <span class='text-danger'>-$3,472.56</span> (이익률 -3.02%)</li><li><strong>Technology &gt; Machines</strong>: 매출 $189,238.63 | 평균 할인율 <span class='text-danger'>30.61%</span> | 이익 <span class='text-danger'>$3,384.76</span> (이익률 1.79%)</li>
+        </ul>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th>구간 (연월 · 권역 &gt; 카테고리)</th>
+            <th class="num">매출</th>
+            <th class="num">목표</th>
+            <th class="num">달성률</th>
+            <th class="num">이익</th>
+            <th class="num">할인율</th>
+            <th class="num">MoM</th>
+            <th>탐지 플래그</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td class='num'>1</td><td><strong>2015-01</strong> · East &gt; Technology</td><td class='num'>$2,306.98</td><td class='num'>$10,151.29</td><td class='num'>22.73%</td><td class='num text-danger'><strong>-$1,157.36</strong></td><td class='num'>38.89%</td><td class='num'>-80.74%</td><td><span class='badge badge-danger'>target_miss</span> <span class='badge badge-danger'>margin_erosion</span> <span class='badge badge-danger'>mom_drop</span></td></tr><tr><td class='num'>2</td><td><strong>2015-01</strong> · Central &gt; Furniture</td><td class='num'>$1,962.22</td><td class='num'>$3,934.03</td><td class='num'>49.88%</td><td class='num text-danger'><strong>-$754.78</strong></td><td class='num'>30.40%</td><td class='num'>-63.95%</td><td><span class='badge badge-danger'>target_miss</span> <span class='badge badge-danger'>margin_erosion</span> <span class='badge badge-danger'>mom_drop</span></td></tr><tr><td class='num'>3</td><td><strong>2015-01</strong> · East &gt; Furniture</td><td class='num'>$1,652.54</td><td class='num'>$8,032.62</td><td class='num'>20.57%</td><td class='num text-danger'><strong>-$672.22</strong></td><td class='num'>40.00%</td><td class='num'>-77.25%</td><td><span class='badge badge-danger'>target_miss</span> <span class='badge badge-danger'>margin_erosion</span> <span class='badge badge-danger'>mom_drop</span></td></tr><tr><td class='num'>4</td><td><strong>2017-02</strong> · Central &gt; Office Supplies</td><td class='num'>$1,391.35</td><td class='num'>$10,207.22</td><td class='num'>13.63%</td><td class='num text-danger'><strong>-$608.07</strong></td><td class='num'>32.00%</td><td class='num'>-89.05%</td><td><span class='badge badge-danger'>target_miss</span> <span class='badge badge-danger'>margin_erosion</span> <span class='badge badge-danger'>mom_drop</span></td></tr><tr><td class='num'>5</td><td><strong>2015-06</strong> · Central &gt; Furniture</td><td class='num'>$1,069.18</td><td class='num'>$3,550.71</td><td class='num'>30.11%</td><td class='num text-danger'><strong>-$571.75</strong></td><td class='num'>46.67%</td><td class='num'>-72.73%</td><td><span class='badge badge-danger'>target_miss</span> <span class='badge badge-danger'>margin_erosion</span> <span class='badge badge-danger'>mom_drop</span></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="action-plan">
+      <h2 class="section-title">5. 차월 영업 실행 액션 플랜 표</h2>
+      <table>
+        <thead>
+          <tr>
+            <th class="num">순위</th>
+            <th>대상 구간 / 이슈 유형</th>
+            <th>원인 진단 (M2 실측 근거)</th>
+            <th>구체 실행 액션 · 할인 상한 · 담당</th>
+            <th class="num">기대 회복 효과</th>
+            <th>수치 검증</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td class='num'><strong>P1</strong></td><td><strong>Furniture &gt; Tables (전체 기간 소분류)</strong><div class='sub-metric'><span class='badge badge-info'>Margin Erosion</span></div></td><td>[Furniture &gt; Tables] 매출은 $206,965.53 규모이나 평균 할인율 26.13%의 과도한 프로모션(기준 20% 이상)으로 이익률 -8.56%, 총이익 -$17,725.48을 기록한 전형적인 마진 훼손(허수 매출) 구간입니다.</td><td><ul class='action-list'><li>Tables 품목 할인율 상한선(10.0%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입</li><li>단품 저가 할인 중단 및 고마진 연관 품목 번들링(예: Chairs/Accessories 묶음 판매) 전환</li><li>원가·물류비 비중이 높은 저마진 SKU 단종 또는 최소 주문 수량(MOQ) 상향</li></ul><div class='sub-metric'>권장 할인 상한: <strong>10.00%</strong> · 담당: Furniture MD팀 &amp; 영업기획팀</div></td><td class='num'>매출 +$10,348.28<br>이익 +$23,934.45<div class='sub-metric'>할인율 10.0% 이하 통제 시 연간 이익 약 $23,934.45 개선 (적자 해소 및 이익률 5% 이상 정상화 목표)</div></td><td><span class='badge badge-success'>Grounding Verified</span></td></tr><tr><td class='num'><strong>P2</strong></td><td><strong>Furniture &gt; Bookcases (전체 기간 소분류)</strong><div class='sub-metric'><span class='badge badge-info'>Margin Erosion</span></div></td><td>[Furniture &gt; Bookcases] 매출은 $114,880.00 규모이나 평균 할인율 21.11%의 과도한 프로모션(기준 20% 이상)으로 이익률 -3.02%, 총이익 -$3,472.56을 기록한 전형적인 마진 훼손(허수 매출) 구간입니다.</td><td><ul class='action-list'><li>Bookcases 품목 할인율 상한선(12.0%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입</li><li>단품 저가 할인 중단 및 고마진 연관 품목 번들링(예: Chairs/Accessories 묶음 판매) 전환</li><li>원가·물류비 비중이 높은 저마진 SKU 단종 또는 최소 주문 수량(MOQ) 상향</li></ul><div class='sub-metric'>권장 할인 상한: <strong>12.00%</strong> · 담당: Furniture MD팀 &amp; 영업기획팀</div></td><td class='num'>매출 +$5,744.00<br>이익 +$6,918.96<div class='sub-metric'>할인율 12.0% 이하 통제 시 연간 이익 약 $6,918.96 개선 (적자 해소 및 이익률 5% 이상 정상화 목표)</div></td><td><span class='badge badge-success'>Grounding Verified</span></td></tr><tr><td class='num'><strong>P3</strong></td><td><strong>Office Supplies &gt; Supplies (전체 기간 소분류)</strong><div class='sub-metric'><span class='badge badge-info'>Margin Erosion</span></div></td><td>[Office Supplies &gt; Supplies] 매출은 $46,673.54 규모이나 평균 할인율 7.68%의 과도한 프로모션(기준 20% 이상)으로 이익률 -2.55%, 총이익 -$1,189.10을 기록한 전형적인 마진 훼손(허수 매출) 구간입니다.</td><td><ul class='action-list'><li>Supplies 품목 할인율 상한선(12.0%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입</li><li>단품 저가 할인 중단 및 고마진 연관 품목 번들링(예: Chairs/Accessories 묶음 판매) 전환</li><li>원가·물류비 비중이 높은 저마진 SKU 단종 또는 최소 주문 수량(MOQ) 상향</li></ul><div class='sub-metric'>권장 할인 상한: <strong>12.00%</strong> · 담당: Office Supplies MD팀 &amp; 영업기획팀</div></td><td class='num'>매출 +$2,333.68<br>이익 +$2,589.31<div class='sub-metric'>할인율 12.0% 이하 통제 시 연간 이익 약 $2,589.31 개선 (적자 해소 및 이익률 5% 이상 정상화 목표)</div></td><td><span class='badge badge-success'>Grounding Verified</span></td></tr><tr><td class='num'><strong>P4</strong></td><td><strong>2015-01 | East &gt; Technology</strong><div class='sub-metric'><span class='badge badge-info'>Target Miss</span></div></td><td>[2015-01 | East - Technology] 월간 목표 $10,151.29 대비 실적 $2,306.98로 목표 달성률 22.73%(기준 80% 미만)에 그쳤으며, 평균 할인율 38.89% 적용 결과 이익 -$1,157.36(이익률 -50.17%)로 수익성과 물량이 동반 부진했습니다.</td><td><ul class='action-list'><li>East 권역 Technology 핵심 휴면·이탈 고객 대상 리타겟팅 파이프라인 점검 및 주간 진척률 트래킹</li><li>할인율 상한 15.0% 내 성과 연동 인센티브(수량 조건부 리베이트)로 목표 80% 이상 회복 유도</li><li>차월 목표 대비 부족분($7,844.31) 만회를 위한 조기 발주 프로모션 집중 배치</li></ul><div class='sub-metric'>권장 할인 상한: <strong>15.00%</strong> · 담당: East 권역 영업팀 &amp; Technology 카테고리 매니저</div></td><td class='num'>매출 +$4,706.59<br>이익 +$925.89<div class='sub-metric'>차월 매출 +$4,706.59 및 이익 +$925.89 회복 기대</div></td><td><span class='badge badge-success'>Grounding Verified</span></td></tr><tr><td class='num'><strong>P5</strong></td><td><strong>2017-02 | South &gt; Technology</strong><div class='sub-metric'><span class='badge badge-info'>MoM Drop</span></div></td><td>[2017-02 | South - Technology] 전월 매출 $3,755.53에서 당월 $29.16로 MoM 증감률 -99.22%(기준 -15% 이하) 급락이 발생했고, 목표 달성률 0.66%, 이익 $8.46(이익률 29.0%, 할인율 0.0%)로 급격히 위축되었습니다.</td><td><ul class='action-list'><li>South 권역 Technology 전월 대비 수주 급감(-99.22%) 원인 거래처별 이탈 여부 즉시 인터뷰 및 복구</li><li>월초 조기 파이프라인 30% 선확보로 월말 급락 방지 및 할인율 12.0% 이내 방어</li><li>반복 계절성 비수기 구간에 대한 선제적 연간 계약(Annual Blanket Order) 전환 추진</li></ul><div class='sub-metric'>권장 할인 상한: <strong>12.00%</strong> · 담당: South 권역 영업팀 &amp; Technology 카테고리 매니저</div></td><td class='num'>매출 +$1,863.19<br>이익 +$223.58<div class='sub-metric'>차월 매출 +$1,863.19 및 이익 +$223.58 회복 기대</div></td><td><span class='badge badge-success'>Grounding Verified</span></td></tr><tr><td class='num'><strong>P6</strong></td><td><strong>2016-11 | East &gt; Technology</strong><div class='sub-metric'><span class='badge badge-info'>Margin Erosion</span></div></td><td>[2016-11 | East - Technology] 매출 $11,912.26(목표 달성률 303.21%) 대비 평균 할인율 19.17% 과다 집행으로 이익 -$5,427.01, 이익률 -45.56%의 심각한 마진 훼손이 발생했습니다.</td><td><ul class='action-list'><li>East 권역 Technology 영업사원 임의 할인 전결권 축소 및 할인율 상한 15.0% 준수 강제</li><li>적자 유발 주문 건의 운임·할인 구조 재점검 및 고마진 제품군 교차판매(Cross-sell) 의무화</li></ul><div class='sub-metric'>권장 할인 상한: <strong>15.00%</strong> · 담당: East 권역 영업팀 &amp; Technology 카테고리 매니저</div></td><td class='num'>매출 +$1,191.23<br>이익 +$6,022.62<div class='sub-metric'>차월 매출 +$1,191.23 및 이익 +$6,022.62 회복 기대</div></td><td><span class='badge badge-success'>Grounding Verified</span></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <footer class="report-footer">
+      <div>AI Sales Performance Analysis Agent (M1~M4) · Zero-Hallucination Grounded Reporting</div>
+      <div>생성 시각(UTC): 2026-12-09T05:21:46.431327+00:00</div>
+    </footer>
+  </div>
+</body>
+</html>

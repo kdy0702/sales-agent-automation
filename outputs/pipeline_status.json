@@ -1,0 +1,31 @@
+{
+  "last_run_at": "2026-12-09T05:21:46.865824+00:00",
+  "source_file": "Sample - Superstore.csv",
+  "source_path": "inbox\\Sample - Superstore.csv",
+  "elapsed_sec": 0.6754,
+  "stage_elapsed_sec": {
+    "m1_sec": 0.0743,
+    "m2_sec": 0.1586,
+    "m3_sec": 0.0147,
+    "m4_sec": 0.4266
+  },
+  "status": "success",
+  "error": null,
+  "summary_path": "outputs\\analysis_summary.json",
+  "strategy_path": "outputs\\strategy_plan.json",
+  "html_path": "outputs\\executive_sales_report.html",
+  "pdf_path": "outputs\\executive_sales_report.pdf",
+  "archive_pdf_path": "outputs\\reports\\executive_sales_report_20261209_142146.pdf",
+  "alert_counts": {
+    "total_alerts": 632,
+    "target_miss_count": 270,
+    "margin_erosion_sub_category_count": 4,
+    "margin_erosion_segment_count": 127,
+    "mom_drop_monthly_count": 18,
+    "mom_drop_segment_count": 235,
+    "multi_flag_critical_count": 219,
+    "zero_target_skipped_count": 0
+  },
+  "grounding_verified": true,
+  "execution_mode": "offline_rule_based"
+}

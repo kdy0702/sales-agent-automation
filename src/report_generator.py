@@ -1,0 +1,1175 @@
+"""M4-1: Executive Sales Performance HTML Report Generator (Print-to-PDF ready)."""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+
+from src.agent import StrategyPlan
+
+_HEADLESS_BROWSER_DISABLED: bool = False
+
+
+def _load_json_or_dict(obj: dict[str, Any] | str | Path) -> dict[str, Any]:
+    if isinstance(obj, dict):
+        return obj
+    path = Path(obj)
+    if not path.exists():
+        raise FileNotFoundError(f"Required JSON file not found: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _load_strategy_dict(
+    strategy_plan: StrategyPlan | dict[str, Any] | str | Path,
+) -> dict[str, Any]:
+    if isinstance(strategy_plan, StrategyPlan):
+        return strategy_plan.model_dump()
+    return _load_json_or_dict(strategy_plan)
+
+
+def _esc(val: Any) -> str:
+    return html.escape(str(val)) if val is not None else "N/A"
+
+
+def _fmt_money(val: Any) -> str:
+    if val is None:
+        return "N/A"
+    num = float(val)
+    return f"-${abs(num):,.2f}" if num < 0 else f"${num:,.2f}"
+
+
+def _fmt_pct(val: Any) -> str:
+    if val is None:
+        return "N/A"
+    return f"{float(val):.2f}%"
+
+
+def _build_region_category_matrix_html(summary: dict[str, Any]) -> str:
+    """Build Region x Category performance cross-tab matrix HTML."""
+    rc_rows = summary.get("by_region_category", [])
+    if not rc_rows:
+        # Fallback to separate Region & Category tables if matrix data is absent
+        reg_rows = "".join(
+            f"<tr><td><strong>{_esc(r['region'])}</strong></td>"
+            f"<td class='num'>{_fmt_money(r['sales'])}</td>"
+            f"<td class='num'>{_fmt_money(r['profit'])}</td>"
+            f"<td class='num'>{_fmt_pct(r.get('profit_margin_pct'))}</td>"
+            f"<td class='num'>{_fmt_pct(r.get('avg_discount_pct'))}</td>"
+            f"<td class='num'>{_fmt_pct(r.get('achievement_rate_pct'))}</td></tr>"
+            for r in summary.get("by_region", [])
+        )
+        return (
+            "<table><thead><tr><th>권역</th><th class='num'>매출</th><th class='num'>이익</th>"
+            "<th class='num'>이익률</th><th class='num'>할인율</th><th class='num'>달성률</th></tr>"
+            f"</thead><tbody>{reg_rows}</tbody></table>"
+        )
+
+    regions = sorted({r["region"] for r in rc_rows})
+    categories = sorted({r["category"] for r in rc_rows})
+    lookup = {(r["region"], r["category"]): r for r in rc_rows}
+    reg_totals = {r["region"]: r for r in summary.get("by_region", [])}
+
+    header_cols = "".join(
+        f"<th colspan='1'>{_esc(cat)} (매출 / 이익률 / 할인율)</th>"
+        for cat in categories
+    )
+    body_rows: list[str] = []
+    for reg in regions:
+        cells: list[str] = [f"<td><strong>{_esc(reg)}</strong></td>"]
+        for cat in categories:
+            cell = lookup.get((reg, cat))
+            if not cell:
+                cells.append("<td class='muted'>데이터 없음</td>")
+                continue
+            margin = cell.get("profit_margin_pct")
+            discount = cell.get("avg_discount_pct")
+            ach = cell.get("achievement_rate_pct")
+            is_erosion = bool(cell.get("is_margin_erosion"))
+            cell_cls = "risk-cell" if is_erosion else (
+                "strong-cell" if (margin is not None and margin >= 15.0) else ""
+            )
+            badge = (
+                " <span class='badge badge-danger'>마진 훼손</span>"
+                if is_erosion
+                else ""
+            )
+            cells.append(
+                f"<td class='{cell_cls}'>"
+                f"<div><strong>{_fmt_money(cell['sales'])}</strong>{badge}</div>"
+                f"<div class='sub-metric'>이익 {_fmt_money(cell['profit'])} ({_fmt_pct(margin)}) · "
+                f"할인 {_fmt_pct(discount)} · 달성 {_fmt_pct(ach)}</div>"
+                "</td>"
+            )
+        tot = reg_totals.get(reg)
+        if tot:
+            cells.append(
+                f"<td class='num'><strong>{_fmt_money(tot['sales'])}</strong>"
+                f"<div class='sub-metric'>이익률 {_fmt_pct(tot.get('profit_margin_pct'))} / "
+                f"달성 {_fmt_pct(tot.get('achievement_rate_pct'))}</div></td>"
+            )
+        else:
+            cells.append("<td class='num'>N/A</td>")
+        body_rows.append(f"<tr>{''.join(cells)}</tr>")
+
+    return (
+        "<table>"
+        f"<thead><tr><th>권역 (Region)</th>{header_cols}<th>권역 합계</th></tr></thead>"
+        f"<tbody>{''.join(body_rows)}</tbody>"
+        "</table>"
+    )
+
+
+def generate_executive_report(
+    summary: dict[str, Any] | str | Path = "outputs/analysis_summary.json",
+    strategy_plan: StrategyPlan | dict[str, Any] | str | Path = "outputs/strategy_plan.json",
+    output_path: str | Path | None = "outputs/executive_sales_report.html",
+) -> str:
+    """Render consulting-grade standalone HTML executive sales report."""
+    summary_data = _load_json_or_dict(summary)
+    strategy_data = _load_strategy_dict(strategy_plan)
+
+    kpi = summary_data.get("overall_kpi", {})
+    val_rep = summary_data.get("validation_report", {})
+    under = summary_data.get("underperforming_segments", {})
+    counts = under.get("summary_counts", {})
+    monthly = summary_data.get("monthly_trend", [])
+    recent_months = monthly[-12:] if len(monthly) > 12 else monthly
+    date_range = kpi.get("date_range", {})
+
+    total_warnings_count = (
+        int(counts.get("target_miss_count", 0))
+        + int(counts.get("margin_erosion_segment_count", 0))
+        + int(counts.get("mom_drop_segment_count", 0))
+    )
+
+    overall_verified = bool(strategy_data.get("overall_grounding_verified", False))
+    verified_badge = (
+        "<span class='badge badge-success'>Grounding Verified "
+        f"({strategy_data.get('verified_count', 0)}/{strategy_data.get('total_strategies', 0)})</span>"
+        if overall_verified
+        else "<span class='badge badge-warn'>Partial / Unverified</span>"
+    )
+
+    # Monthly trend rows (recent 12 months)
+    max_month_scale = max(
+        [
+            max(float(m.get("sales") or 0), float(m.get("target_sales") or 0))
+            for m in recent_months
+        ]
+        or [1.0]
+    )
+    monthly_rows_html: list[str] = []
+    for m in recent_months:
+        sales_val = float(m.get("sales") or 0.0)
+        target_val = m.get("target_sales")
+        bar_width = min(100.0, (sales_val / max_month_scale) * 100.0) if max_month_scale > 0 else 0.0
+        flags_html = []
+        if m.get("is_target_miss"):
+            flags_html.append("<span class='badge badge-warn'>목표미달</span>")
+        if m.get("is_margin_erosion"):
+            flags_html.append("<span class='badge badge-danger'>마진훼손</span>")
+        if m.get("is_mom_drop"):
+            flags_html.append("<span class='badge badge-info'>MoM급락</span>")
+        if not flags_html:
+            flags_html.append("<span class='badge badge-neutral'>정상</span>")
+
+        monthly_rows_html.append(
+            "<tr>"
+            f"<td><strong>{_esc(m.get('year_month'))}</strong></td>"
+            f"<td class='num'>{_fmt_money(sales_val)}"
+            f"<div class='bar-track'><div class='bar-fill' style='width:{bar_width:.1f}%'></div></div></td>"
+            f"<td class='num'>{_fmt_money(target_val)}</td>"
+            f"<td class='num'>{_fmt_pct(m.get('achievement_rate_pct'))}</td>"
+            f"<td class='num'>{_fmt_money(m.get('profit'))}</td>"
+            f"<td class='num'>{_fmt_pct(m.get('profit_margin_pct'))}</td>"
+            f"<td class='num'>{_fmt_pct(m.get('avg_discount_pct'))}</td>"
+            f"<td class='num'>{_fmt_pct(m.get('mom_growth_pct'))}</td>"
+            f"<td>{' '.join(flags_html)}</td>"
+            "</tr>"
+        )
+
+    # Section 4: Phantom revenue callout + Top 5 multi-flag segments
+    erosion_subcats = under.get("margin_erosion", {}).get("by_sub_category", [])
+    phantom_subcats = [
+        s for s in erosion_subcats if float(s.get("avg_discount_pct") or 0.0) >= 20.0
+    ]
+    phantom_items_html = "".join(
+        "<li>"
+        f"<strong>{_esc(s['category'])} &gt; {_esc(s['sub_category'])}</strong>: "
+        f"매출 {_fmt_money(s['sales'])} | 평균 할인율 <span class='text-danger'>{_fmt_pct(s['avg_discount_pct'])}</span> | "
+        f"이익 <span class='text-danger'>{_fmt_money(s['profit'])}</span> (이익률 {_fmt_pct(s.get('profit_margin_pct'))})"
+        "</li>"
+        for s in (phantom_subcats or erosion_subcats)
+    )
+
+    top5_segments = (
+        under.get("multi_flag_critical", [])[:5]
+        or under.get("margin_erosion", {}).get("by_region_category_month", [])[:5]
+        or under.get("target_miss", [])[:5]
+    )
+    top5_rows_html: list[str] = []
+    for idx, seg in enumerate(top5_segments, start=1):
+        flag_badges = " ".join(
+            f"<span class='badge badge-danger'>{_esc(fl)}</span>"
+            for fl in seg.get("flags", [])
+        )
+        top5_rows_html.append(
+            "<tr>"
+            f"<td class='num'>{idx}</td>"
+            f"<td><strong>{_esc(seg.get('year_month'))}</strong> · {_esc(seg.get('region'))} &gt; {_esc(seg.get('category'))}</td>"
+            f"<td class='num'>{_fmt_money(seg.get('sales'))}</td>"
+            f"<td class='num'>{_fmt_money(seg.get('target_sales'))}</td>"
+            f"<td class='num'>{_fmt_pct(seg.get('achievement_rate_pct'))}</td>"
+            f"<td class='num text-danger'><strong>{_fmt_money(seg.get('profit'))}</strong></td>"
+            f"<td class='num'>{_fmt_pct(seg.get('avg_discount_pct'))}</td>"
+            f"<td class='num'>{_fmt_pct(seg.get('mom_growth_pct'))}</td>"
+            f"<td>{flag_badges}</td>"
+            "</tr>"
+        )
+
+    # Section 5: Strategy action plan table
+    strategy_rows_html: list[str] = []
+    for st_item in strategy_data.get("strategies", []):
+        ap = st_item.get("action_plan", {})
+        actions_list = "".join(f"<li>{_esc(act)}</li>" for act in ap.get("actions", []))
+        g_badge = (
+            "<span class='badge badge-success'>Grounding Verified</span>"
+            if st_item.get("grounding_verified")
+            else "<span class='badge badge-danger'>Unverified</span>"
+        )
+        strategy_rows_html.append(
+            "<tr>"
+            f"<td class='num'><strong>P{st_item.get('priority')}</strong></td>"
+            f"<td><strong>{_esc(st_item.get('target_segment'))}</strong>"
+            f"<div class='sub-metric'><span class='badge badge-info'>{_esc(st_item.get('issue_type'))}</span></div></td>"
+            f"<td>{_esc(st_item.get('root_cause'))}</td>"
+            f"<td><ul class='action-list'>{actions_list}</ul>"
+            f"<div class='sub-metric'>권장 할인 상한: <strong>{_fmt_pct(ap.get('recommended_discount_cap_pct'))}</strong> · "
+            f"담당: {_esc(ap.get('owner'))}</div></td>"
+            f"<td class='num'>매출 +{_fmt_money(ap.get('expected_sales_recovery'))}<br>"
+            f"이익 +{_fmt_money(ap.get('expected_profit_recovery'))}"
+            f"<div class='sub-metric'>{_esc(ap.get('expected_impact_summary'))}</div></td>"
+            f"<td>{g_badge}</td>"
+            "</tr>"
+        )
+
+    matrix_html = _build_region_category_matrix_html(summary_data)
+    mode_label = _esc(strategy_data.get("execution_mode", "offline_rule_based"))
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>임원 보고용 월간 영업성과 분석 보고서</title>
+  <style>
+    :root {{
+      --navy: #0f2744;
+      --slate: #334155;
+      --muted: #64748b;
+      --border: #e2e8f0;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --accent: #1d4ed8;
+      --danger: #b91c1c;
+      --danger-bg: #fef2f2;
+      --success: #047857;
+      --success-bg: #ecfdf5;
+      --warn: #b45309;
+      --warn-bg: #fffbeb;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      padding: 28px;
+      font-family: "Pretendard", "Malgun Gothic", "Segoe UI", Arial, sans-serif;
+      color: #0f172a;
+      background: var(--bg);
+      line-height: 1.5;
+      font-size: 13px;
+    }}
+    .container {{
+      max-width: 1120px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 32px 36px;
+      box-shadow: 0 4px 20px rgba(15, 39, 68, 0.06);
+    }}
+    header.report-header {{
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 3px solid var(--navy);
+      padding-bottom: 16px;
+      margin-bottom: 24px;
+    }}
+    header h1 {{
+      margin: 0 0 6px 0;
+      font-size: 22px;
+      color: var(--navy);
+      letter-spacing: -0.02em;
+    }}
+    .meta-line {{
+      color: var(--muted);
+      font-size: 12px;
+    }}
+    section {{
+      margin-bottom: 28px;
+      break-inside: avoid;
+    }}
+    h2.section-title {{
+      font-size: 16px;
+      color: var(--navy);
+      border-left: 4px solid var(--accent);
+      padding-left: 10px;
+      margin: 0 0 12px 0;
+    }}
+    .kpi-grid {{
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin-bottom: 14px;
+    }}
+    .kpi-card {{
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--navy);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }}
+    .kpi-card.risk {{
+      border-top-color: var(--danger);
+      background: #fffafa;
+    }}
+    .kpi-label {{
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 600;
+      text-transform: uppercase;
+    }}
+    .kpi-value {{
+      font-size: 20px;
+      font-weight: 700;
+      color: var(--navy);
+      margin: 4px 0;
+    }}
+    .kpi-sub {{
+      font-size: 11.5px;
+      color: var(--slate);
+    }}
+    .diagnosis-box {{
+      background: #f1f5f9;
+      border-left: 4px solid var(--navy);
+      padding: 12px 16px;
+      border-radius: 4px;
+      font-size: 12.5px;
+    }}
+    .callout-phantom {{
+      background: var(--danger-bg);
+      border: 1px solid #fecaca;
+      border-left: 5px solid var(--danger);
+      border-radius: 6px;
+      padding: 12px 16px;
+      margin-bottom: 14px;
+    }}
+    .callout-phantom h3 {{
+      margin: 0 0 6px 0;
+      font-size: 13.5px;
+      color: var(--danger);
+    }}
+    .callout-phantom ul {{
+      margin: 4px 0 0 18px;
+      padding: 0;
+    }}
+    table {{
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      margin-top: 6px;
+    }}
+    th, td {{
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+    }}
+    th {{
+      background: var(--navy);
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 11.5px;
+    }}
+    td.num, th.num {{
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }}
+    tbody tr:nth-child(even) {{
+      background: #f8fafc;
+    }}
+    .risk-cell {{
+      background: var(--danger-bg) !important;
+    }}
+    .strong-cell {{
+      background: var(--success-bg) !important;
+    }}
+    .sub-metric {{
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 3px;
+    }}
+    .text-danger {{ color: var(--danger); }}
+    .badge {{
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }}
+    .badge-success {{ background: var(--success-bg); color: var(--success); border: 1px solid #a7f3d0; }}
+    .badge-danger {{ background: var(--danger-bg); color: var(--danger); border: 1px solid #fecaca; }}
+    .badge-warn {{ background: var(--warn-bg); color: var(--warn); border: 1px solid #fde68a; }}
+    .badge-info {{ background: #eff6ff; color: var(--accent); border: 1px solid #bfdbfe; }}
+    .badge-neutral {{ background: #f1f5f9; color: var(--slate); border: 1px solid var(--border); }}
+    .bar-track {{
+      height: 4px;
+      background: #e2e8f0;
+      border-radius: 2px;
+      margin-top: 4px;
+      overflow: hidden;
+    }}
+    .bar-fill {{
+      height: 100%;
+      background: var(--accent);
+    }}
+    ul.action-list {{
+      margin: 0;
+      padding-left: 16px;
+    }}
+    ul.action-list li {{
+      margin-bottom: 3px;
+    }}
+    footer.report-footer {{
+      margin-top: 20px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+    }}
+    @media print {{
+      @page {{
+        size: A4 landscape;
+        margin: 10mm;
+      }}
+      body {{
+        background: #ffffff;
+        padding: 0;
+        font-size: 11px;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }}
+      .container {{
+        max-width: 100%;
+        border: none;
+        box-shadow: none;
+        padding: 0;
+      }}
+      section {{
+        break-inside: avoid;
+      }}
+      tr {{
+        break-inside: avoid;
+      }}
+    }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="report-header">
+      <div>
+        <h1>임원 보고용 월간 영업성과 분석 보고서</h1>
+        <div class="meta-line">
+          분석 기간: {_esc(date_range.get('start'))} ~ {_esc(date_range.get('end'))} ({_esc(date_range.get('months_count'))}개월) ·
+          유효 데이터: {_esc(val_rep.get('valid_rows', 0))}건 / 전체 {_esc(val_rep.get('total_rows', 0))}건 (제거 {_esc(val_rep.get('dropped_rows', 0))}건)
+        </div>
+      </div>
+      <div style="text-align:right;">
+        {verified_badge}
+        <div class="meta-line" style="margin-top:4px;">전략 모드: {mode_label} · Prompt {_esc(strategy_data.get('prompt_version', 'v3'))}</div>
+      </div>
+    </header>
+
+    <section id="executive-summary">
+      <h2 class="section-title">1. Executive Summary</h2>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">총 매출 (Total Sales)</div>
+          <div class="kpi-value">{_fmt_money(kpi.get('total_sales'))}</div>
+          <div class="kpi-sub">목표 {_fmt_money(kpi.get('total_target_sales'))} · 주문 {_esc(kpi.get('total_orders'))}건</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">목표 달성률 (Achievement)</div>
+          <div class="kpi-value">{_fmt_pct(kpi.get('overall_achievement_rate_pct'))}</div>
+          <div class="kpi-sub">Target Miss 구간 {_esc(counts.get('target_miss_count', 0))}건 (80% 미만)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">총 이익 / 이익률 (Profit &amp; Margin)</div>
+          <div class="kpi-value">{_fmt_money(kpi.get('total_profit'))}</div>
+          <div class="kpi-sub">이익률 {_fmt_pct(kpi.get('overall_profit_margin_pct'))} · 평균 할인 {_fmt_pct(kpi.get('avg_discount_pct'))}</div>
+        </div>
+        <div class="kpi-card risk">
+          <div class="kpi-label">저성과 경고 (Triple Alerts)</div>
+          <div class="kpi-value">{total_warnings_count}건</div>
+          <div class="kpi-sub">복합 위기 {_esc(counts.get('multi_flag_critical_count', 0))}건 · 마진훼손 {_esc(counts.get('margin_erosion_segment_count', 0))}건</div>
+        </div>
+      </div>
+      <div class="diagnosis-box">
+        <strong>핵심 경영 진단:</strong> {_esc(strategy_data.get('executive_diagnosis'))}
+      </div>
+    </section>
+
+    <section id="monthly-trend">
+      <h2 class="section-title">2. 월별 매출 vs 목표 추이 및 이익률 요약 표 (최근 {len(recent_months)}개월)</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>연월</th>
+            <th class="num">매출</th>
+            <th class="num">목표 매출</th>
+            <th class="num">달성률</th>
+            <th class="num">영업이익</th>
+            <th class="num">이익률</th>
+            <th class="num">평균 할인율</th>
+            <th class="num">MoM 증감률</th>
+            <th>3중 판정 상태</th>
+          </tr>
+        </thead>
+        <tbody>
+          {''.join(monthly_rows_html) if monthly_rows_html else "<tr><td colspan='9'>월별 데이터가 없습니다.</td></tr>"}
+        </tbody>
+      </table>
+    </section>
+
+    <section id="region-category-matrix">
+      <h2 class="section-title">3. 지역·카테고리별 성과 매트릭스</h2>
+      {matrix_html}
+    </section>
+
+    <section id="underperforming-top5">
+      <h2 class="section-title">4. 3중 저성과 구간 Top 5 심층 진단 (허수 매출 집중 점검)</h2>
+      <div class="callout-phantom">
+        <h3>고할인(Discount &ge; 20%) 적자·저마진 '허수 매출 (Phantom Revenue)' 경고</h3>
+        <div>할인 남발로 외형 매출만 발생하고 실제 이익을 잠식하는 소분류 품목군입니다:</div>
+        <ul>
+          {phantom_items_html if phantom_items_html else "<li>고할인 마진 훼손 소분류가 탐지되지 않았습니다.</li>"}
+        </ul>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th>구간 (연월 · 권역 &gt; 카테고리)</th>
+            <th class="num">매출</th>
+            <th class="num">목표</th>
+            <th class="num">달성률</th>
+            <th class="num">이익</th>
+            <th class="num">할인율</th>
+            <th class="num">MoM</th>
+            <th>탐지 플래그</th>
+          </tr>
+        </thead>
+        <tbody>
+          {''.join(top5_rows_html) if top5_rows_html else "<tr><td colspan='9'>저성과 복합 구간이 없습니다.</td></tr>"}
+        </tbody>
+      </table>
+    </section>
+
+    <section id="action-plan">
+      <h2 class="section-title">5. 차월 영업 실행 액션 플랜 표</h2>
+      <table>
+        <thead>
+          <tr>
+            <th class="num">순위</th>
+            <th>대상 구간 / 이슈 유형</th>
+            <th>원인 진단 (M2 실측 근거)</th>
+            <th>구체 실행 액션 · 할인 상한 · 담당</th>
+            <th class="num">기대 회복 효과</th>
+            <th>수치 검증</th>
+          </tr>
+        </thead>
+        <tbody>
+          {''.join(strategy_rows_html) if strategy_rows_html else "<tr><td colspan='6'>생성된 전략이 없습니다.</td></tr>"}
+        </tbody>
+      </table>
+    </section>
+
+    <footer class="report-footer">
+      <div>AI Sales Performance Analysis Agent (M1~M4) · Zero-Hallucination Grounded Reporting</div>
+      <div>생성 시각(UTC): {_esc(strategy_data.get('generated_at'))}</div>
+    </footer>
+  </div>
+</body>
+</html>
+"""
+
+    if output_path is not None:
+        out_file = Path(output_path)
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(html_doc, encoding="utf-8")
+
+    return html_doc
+
+
+def _is_valid_pdf(pdf_file: Path) -> bool:
+    """Verify generated PDF exists, exceeds 1KB, and begins with %PDF header."""
+    if not pdf_file.exists() or pdf_file.stat().st_size <= 1024:
+        return False
+    try:
+        with pdf_file.open("rb") as fh:
+            return fh.read(4) == b"%PDF"
+    except OSError:
+        return False
+
+
+class _ReportHTMLParser(HTMLParser):
+    """Extract structured headings, callouts, KPI cards, and tables from HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.blocks: list[dict[str, Any]] = []
+        self._skip_depth = 0
+        self._in_h1 = False
+        self._in_h2 = False
+        self._in_h3 = False
+        self._in_meta = False
+        self._in_diag = False
+        self._in_li = False
+        self._in_kpi_card = False
+        self._kpi_buf: list[str] = []
+        self._kpi_group: list[str] = []
+        self._text_buf: list[str] = []
+        self._in_table = False
+        self._in_tr = False
+        self._in_cell = False
+        self._cell_is_header = False
+        self._current_table: list[tuple[bool, list[str]]] = []
+        self._current_row: list[str] = []
+        self._current_row_is_header = False
+        self._cell_buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = dict(attrs)
+        cls = attr_map.get("class") or ""
+
+        if tag in ("style", "script"):
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+
+        if tag == "h1":
+            self._in_h1 = True
+            self._text_buf = []
+        elif tag == "h2":
+            self._flush_kpi_group()
+            self._in_h2 = True
+            self._text_buf = []
+        elif tag == "h3":
+            self._in_h3 = True
+            self._text_buf = []
+        elif tag == "div" and "meta-line" in cls:
+            self._in_meta = True
+            self._text_buf = []
+        elif tag == "div" and "diagnosis-box" in cls:
+            self._flush_kpi_group()
+            self._in_diag = True
+            self._text_buf = []
+        elif tag == "div" and "kpi-card" in cls:
+            self._in_kpi_card = True
+            self._kpi_buf = []
+        elif tag == "li":
+            self._in_li = True
+            self._text_buf = []
+        elif tag == "table":
+            self._flush_kpi_group()
+            self._in_table = True
+            self._current_table = []
+        elif tag == "tr" and self._in_table:
+            self._in_tr = True
+            self._current_row = []
+            self._current_row_is_header = False
+        elif tag in ("th", "td") and self._in_tr:
+            self._in_cell = True
+            self._cell_is_header = tag == "th"
+            if tag == "th":
+                self._current_row_is_header = True
+            self._cell_buf = []
+        elif tag == "br" and self._in_cell:
+            self._cell_buf.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("style", "script"):
+            self._skip_depth = max(0, self._skip_depth - 1)
+            return
+        if self._skip_depth > 0:
+            return
+
+        if tag == "h1" and self._in_h1:
+            self._in_h1 = False
+            txt = _collapse_ws("".join(self._text_buf))
+            if txt:
+                self.blocks.append({"type": "h1", "text": txt})
+        elif tag == "h2" and self._in_h2:
+            self._in_h2 = False
+            txt = _collapse_ws("".join(self._text_buf))
+            if txt:
+                self.blocks.append({"type": "h2", "text": txt})
+        elif tag == "h3" and self._in_h3:
+            self._in_h3 = False
+            txt = _collapse_ws("".join(self._text_buf))
+            if txt:
+                self.blocks.append({"type": "h3", "text": txt})
+        elif tag == "div" and self._in_meta:
+            self._in_meta = False
+            txt = _collapse_ws("".join(self._text_buf))
+            if txt:
+                self.blocks.append({"type": "meta", "text": txt})
+        elif tag == "div" and self._in_diag:
+            self._in_diag = False
+            txt = _collapse_ws("".join(self._text_buf))
+            if txt:
+                self.blocks.append({"type": "callout", "text": txt})
+        elif tag == "div" and self._in_kpi_card and not self._in_meta:
+            # Close outer kpi-card when inner divs close? Track cleanly by checking lines
+            pass
+        elif tag == "li":
+            if self._in_cell:
+                self._cell_buf.append("\n")
+            elif self._in_li:
+                self._in_li = False
+                txt = _collapse_ws("".join(self._text_buf))
+                if txt:
+                    self.blocks.append({"type": "bullet", "text": txt})
+        elif tag in ("th", "td") and self._in_cell:
+            self._in_cell = False
+            raw_cell = "".join(self._cell_buf)
+            lines = [_collapse_ws(ln) for ln in raw_cell.splitlines()]
+            cleaned = "\n".join(ln for ln in lines if ln)
+            self._current_row.append(cleaned)
+        elif tag == "tr" and self._in_tr:
+            self._in_tr = False
+            if self._current_row:
+                self._current_table.append(
+                    (self._current_row_is_header, self._current_row)
+                )
+        elif tag == "table" and self._in_table:
+            self._in_table = False
+            if self._current_table:
+                self.blocks.append({"type": "table", "rows": self._current_table})
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0:
+            return
+        if self._in_cell:
+            if self._in_li and not self._cell_buf:
+                self._cell_buf.append("• ")
+            elif self._in_li and self._cell_buf and self._cell_buf[-1] == "\n":
+                self._cell_buf.append("• ")
+            self._cell_buf.append(data)
+        elif self._in_h1 or self._in_h2 or self._in_h3 or self._in_meta or self._in_diag or self._in_li:
+            self._text_buf.append(data)
+        elif self._in_kpi_card:
+            txt = _collapse_ws(data)
+            if txt:
+                self._kpi_buf.append(txt)
+
+    def _flush_kpi_group(self) -> None:
+        if self._in_kpi_card:
+            self._in_kpi_card = False
+        if self._kpi_buf:
+            self._kpi_group.append(" | ".join(self._kpi_buf))
+            self._kpi_buf = []
+        if self._kpi_group:
+            self.blocks.append({"type": "kpi_summary", "items": list(self._kpi_group)})
+            self._kpi_group = []
+
+
+def _collapse_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _register_reportlab_fonts() -> tuple[str, str]:
+    """Register a Unicode/Korean TTF font for ReportLab if available."""
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    candidates = [
+        (
+            "MalgunGothic",
+            "MalgunGothicBold",
+            Path(r"C:\Windows\Fonts\malgun.ttf"),
+            Path(r"C:\Windows\Fonts\malgunbd.ttf"),
+        ),
+        (
+            "NanumGothic",
+            "NanumGothicBold",
+            Path("/usr/share/fonts/truetype/nanum/NanumGothic.ttf"),
+            Path("/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf"),
+        ),
+        (
+            "NotoSansKR",
+            "NotoSansKRBold",
+            Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+            Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
+        ),
+    ]
+    for reg_name, bold_name, reg_path, bold_path in candidates:
+        if reg_path.exists():
+            try:
+                if reg_name not in pdfmetrics.getRegisteredFontNames():
+                    pdfmetrics.registerFont(TTFont(reg_name, str(reg_path)))
+                if bold_path.exists():
+                    if bold_name not in pdfmetrics.getRegisteredFontNames():
+                        pdfmetrics.registerFont(TTFont(bold_name, str(bold_path)))
+                else:
+                    bold_name = reg_name
+                return reg_name, bold_name
+            except Exception:
+                continue
+    return "Helvetica", "Helvetica-Bold"
+
+
+def _render_html_to_pdf_reportlab(html_text: str, pdf_file: Path) -> None:
+    """Pure-Python ReportLab PDF generator from executive report HTML."""
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import (
+        Paragraph,
+        SimpleDocTemplate,
+        Spacer,
+        Table,
+        TableStyle,
+    )
+
+    parser = _ReportHTMLParser()
+    parser.feed(html_text)
+    parser.close()
+
+    font_reg, font_bold = _register_reportlab_fonts()
+    page_size = landscape(A4)
+    doc = SimpleDocTemplate(
+        str(pdf_file),
+        pagesize=page_size,
+        leftMargin=12 * mm,
+        rightMargin=12 * mm,
+        topMargin=12 * mm,
+        bottomMargin=12 * mm,
+        title="임원 보고용 월간 영업성과 분석 보고서",
+    )
+    avail_width = page_size[0] - 24 * mm
+
+    base_styles = getSampleStyleSheet()
+    style_h1 = ParagraphStyle(
+        "ExecH1",
+        parent=base_styles["Heading1"],
+        fontName=font_bold,
+        fontSize=16,
+        leading=20,
+        textColor=colors.HexColor("#0F2744"),
+        spaceAfter=4,
+    )
+    style_h2 = ParagraphStyle(
+        "ExecH2",
+        parent=base_styles["Heading2"],
+        fontName=font_bold,
+        fontSize=11.5,
+        leading=15,
+        textColor=colors.HexColor("#0F2744"),
+        spaceBefore=8,
+        spaceAfter=4,
+    )
+    style_h3 = ParagraphStyle(
+        "ExecH3",
+        parent=base_styles["Heading3"],
+        fontName=font_bold,
+        fontSize=9.5,
+        leading=13,
+        textColor=colors.HexColor("#B91C1C"),
+        spaceBefore=4,
+        spaceAfter=2,
+    )
+    style_body = ParagraphStyle(
+        "ExecBody",
+        parent=base_styles["Normal"],
+        fontName=font_reg,
+        fontSize=8.5,
+        leading=12,
+        textColor=colors.HexColor("#1E293B"),
+        spaceAfter=3,
+    )
+    style_meta = ParagraphStyle(
+        "ExecMeta",
+        parent=style_body,
+        fontSize=8,
+        textColor=colors.HexColor("#64748B"),
+    )
+    style_th = ParagraphStyle(
+        "ExecTH",
+        parent=style_body,
+        fontName=font_bold,
+        fontSize=7.5,
+        leading=10,
+        textColor=colors.white,
+    )
+    style_td = ParagraphStyle(
+        "ExecTD",
+        parent=style_body,
+        fontSize=7.5,
+        leading=10,
+        textColor=colors.HexColor("#0F172A"),
+    )
+
+    story: list[Any] = []
+    if not parser.blocks:
+        story.append(
+            Paragraph("Executive Sales Performance Report", style_h1)
+        )
+        story.append(
+            Paragraph(html.escape(_collapse_ws(re.sub(r"<[^>]+>", " ", html_text))[:3000]), style_body)
+        )
+    else:
+        for blk in parser.blocks:
+            btype = blk["type"]
+            if btype == "h1":
+                story.append(Paragraph(html.escape(blk["text"]), style_h1))
+            elif btype == "h2":
+                story.append(Spacer(1, 3))
+                story.append(Paragraph(html.escape(blk["text"]), style_h2))
+            elif btype == "h3":
+                story.append(Paragraph(html.escape(blk["text"]), style_h3))
+            elif btype == "meta":
+                story.append(Paragraph(html.escape(blk["text"]), style_meta))
+            elif btype == "callout":
+                story.append(Paragraph(html.escape(blk["text"]), style_body))
+            elif btype == "bullet":
+                story.append(Paragraph(f"• {html.escape(blk['text'])}", style_body))
+            elif btype == "kpi_summary":
+                story.append(
+                    Paragraph(html.escape(" / ".join(blk["items"])), style_body)
+                )
+            elif btype == "table":
+                rows = blk["rows"]
+                col_count = max(len(r[1]) for r in rows)
+                if col_count == 0:
+                    continue
+                table_data: list[list[Paragraph]] = []
+                for is_hdr, row_cells in rows:
+                    padded = list(row_cells) + [""] * (col_count - len(row_cells))
+                    cell_style = style_th if is_hdr else style_td
+                    table_data.append(
+                        [
+                            Paragraph(
+                                html.escape(c).replace("\n", "<br/>"), cell_style
+                            )
+                            for c in padded
+                        ]
+                    )
+                col_w = avail_width / col_count
+                tbl = Table(table_data, colWidths=[col_w] * col_count, repeatRows=1)
+                tbl.setStyle(
+                    TableStyle(
+                        [
+                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0F2744")),
+                            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                            ("TOPPADDING", (0, 0), (-1, -1), 4),
+                            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                        ]
+                    )
+                )
+                story.append(tbl)
+                story.append(Spacer(1, 6))
+
+    doc.build(story)
+
+
+def _find_headless_browser() -> str | None:
+    """Locate Chromium/Edge/Chrome binary if installed."""
+    candidates = [
+        shutil.which("msedge"),
+        shutil.which("chrome"),
+        shutil.which("chromium"),
+        shutil.which("google-chrome"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    ]
+    for cand in candidates:
+        if cand and Path(cand).exists():
+            return str(cand)
+    return None
+
+
+def generate_pdf_report(
+    html_path: str | Path,
+    pdf_path: str | Path,
+) -> Path:
+    """Convert HTML executive report to PDF with multi-tier fallback.
+
+    Priority:
+    1. Playwright (Chromium headless)
+    2. WeasyPrint
+    3. System headless Edge/Chrome (skipped automatically if blocked)
+    4. xhtml2pdf
+    5. Pure-Python ReportLab fallback (guaranteed cross-platform output)
+    """
+    html_file = Path(html_path)
+    if not html_file.exists():
+        raise FileNotFoundError(f"HTML report not found: {html_file}")
+
+    pdf_file = Path(pdf_path)
+    pdf_file.parent.mkdir(parents=True, exist_ok=True)
+    if pdf_file.exists():
+        pdf_file.unlink()
+
+    # 1. Playwright
+    try:
+        from playwright.sync_api import sync_playwright  # type: ignore
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page()
+            page.goto(html_file.resolve().as_uri(), wait_until="networkidle")
+            page.pdf(
+                path=str(pdf_file),
+                format="A4",
+                landscape=True,
+                print_background=True,
+            )
+            browser.close()
+        if _is_valid_pdf(pdf_file):
+            return pdf_file
+    except Exception:
+        pass
+
+    # 2. WeasyPrint
+    try:
+        import weasyprint  # type: ignore
+
+        weasyprint.HTML(filename=str(html_file)).write_pdf(str(pdf_file))
+        if _is_valid_pdf(pdf_file):
+            return pdf_file
+    except Exception:
+        pass
+
+    # 3. Optional System Headless Edge / Chrome (opt-in via ENABLE_HEADLESS_BROWSER_PDF=1)
+    global _HEADLESS_BROWSER_DISABLED
+    if (
+        not _HEADLESS_BROWSER_DISABLED
+        and os.getenv("ENABLE_HEADLESS_BROWSER_PDF") == "1"
+    ):
+        browser_bin = _find_headless_browser()
+        if browser_bin:
+            try:
+                with tempfile.TemporaryDirectory() as tmp_profile:
+                    subprocess.run(
+                        [
+                            browser_bin,
+                            "--headless=new",
+                            "--disable-gpu",
+                            "--no-sandbox",
+                            "--no-first-run",
+                            f"--user-data-dir={tmp_profile}",
+                            "--no-pdf-header-footer",
+                            f"--print-to-pdf={pdf_file.resolve()}",
+                            html_file.resolve().as_uri(),
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=6,
+                        check=False,
+                    )
+                if _is_valid_pdf(pdf_file):
+                    return pdf_file
+                _HEADLESS_BROWSER_DISABLED = True
+            except Exception:
+                _HEADLESS_BROWSER_DISABLED = True
+
+    # 4. xhtml2pdf
+    try:
+        from xhtml2pdf import pisa  # type: ignore
+
+        html_text = html_file.read_text(encoding="utf-8")
+        with pdf_file.open("wb") as out_fh:
+            status = pisa.CreatePDF(html_text, dest=out_fh, encoding="utf-8")
+        if not status.err and _is_valid_pdf(pdf_file):
+            return pdf_file
+    except Exception:
+        pass
+
+    # 5. Pure-Python ReportLab fallback
+    html_text = html_file.read_text(encoding="utf-8")
+    _render_html_to_pdf_reportlab(html_text, pdf_file)
+    if not _is_valid_pdf(pdf_file):
+        raise RuntimeError(f"Failed to generate a valid PDF at {pdf_file}")
+    return pdf_file
+
+
+def _build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="M4-1: Generate executive sales report HTML (and optional PDF) from M2 and M3 JSONs."
+    )
+    parser.add_argument(
+        "--summary",
+        default="outputs/analysis_summary.json",
+        help="Path to M2 analysis_summary.json.",
+    )
+    parser.add_argument(
+        "--strategy",
+        default="outputs/strategy_plan.json",
+        help="Path to M3 strategy_plan.json.",
+    )
+    parser.add_argument(
+        "--output",
+        default="outputs/executive_sales_report.html",
+        help="Output HTML report path.",
+    )
+    parser.add_argument(
+        "--pdf",
+        default="",
+        help="Optional output PDF report path.",
+    )
+    return parser
+
+
+if __name__ == "__main__":
+    args = _build_cli_parser().parse_args()
+    generate_executive_report(
+        summary=args.summary,
+        strategy_plan=args.strategy,
+        output_path=args.output,
+    )
+    print(f"Saved executive HTML report -> {args.output}")
+    if args.pdf:
+        pdf_out = generate_pdf_report(args.output, args.pdf)
+        print(f"Saved executive PDF report -> {pdf_out}")

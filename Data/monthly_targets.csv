@@ -1,0 +1,577 @@
+Year-Month,Region,Category,Target_Sales
+2014-01,Central,Furniture,3583.06
+2014-01,Central,Office Supplies,3653.7
+2014-01,Central,Technology,3727.86
+2014-01,East,Furniture,4556.37
+2014-01,East,Office Supplies,4495.66
+2014-01,East,Technology,5796.31
+2014-01,South,Furniture,2565.91
+2014-01,South,Office Supplies,2748.62
+2014-01,South,Technology,3254.39
+2014-01,West,Furniture,5525.9
+2014-01,West,Office Supplies,4831.16
+2014-01,West,Technology,5512.32
+2014-02,Central,Furniture,3583.06
+2014-02,Central,Office Supplies,3653.7
+2014-02,Central,Technology,3727.86
+2014-02,East,Furniture,4556.37
+2014-02,East,Office Supplies,4495.66
+2014-02,East,Technology,5796.31
+2014-02,South,Furniture,2565.91
+2014-02,South,Office Supplies,2748.62
+2014-02,South,Technology,3254.39
+2014-02,West,Furniture,5525.9
+2014-02,West,Office Supplies,4831.16
+2014-02,West,Technology,5512.32
+2014-03,Central,Furniture,3583.06
+2014-03,Central,Office Supplies,3653.7
+2014-03,Central,Technology,3727.86
+2014-03,East,Furniture,4556.37
+2014-03,East,Office Supplies,4495.66
+2014-03,East,Technology,5796.31
+2014-03,South,Furniture,2565.91
+2014-03,South,Office Supplies,2748.62
+2014-03,South,Technology,3254.39
+2014-03,West,Furniture,5525.9
+2014-03,West,Office Supplies,4831.16
+2014-03,West,Technology,5512.32
+2014-04,Central,Furniture,1650.58
+2014-04,Central,Office Supplies,916.73
+2014-04,Central,Technology,528.93
+2014-04,East,Furniture,1610.06
+2014-04,East,Office Supplies,439.31
+2014-04,East,Technology,319.2
+2014-04,South,Furniture,3015.18
+2014-04,South,Office Supplies,1306.82
+2014-04,South,Technology,11612.39
+2014-04,West,Furniture,1880.39
+2014-04,West,Office Supplies,2567.47
+2014-04,West,Technology,954.15
+2014-05,Central,Furniture,1996.85
+2014-05,Central,Office Supplies,1008.69
+2014-05,Central,Technology,872.78
+2014-05,East,Furniture,1873.0
+2014-05,East,Office Supplies,1031.09
+2014-05,East,Technology,407.21
+2014-05,South,Furniture,2164.64
+2014-05,South,Office Supplies,3154.75
+2014-05,South,Technology,11645.51
+2014-05,West,Furniture,2734.55
+2014-05,West,Office Supplies,2305.23
+2014-05,West,Technology,2667.94
+2014-06,Central,Furniture,2668.28
+2014-06,Central,Office Supplies,1201.27
+2014-06,Central,Technology,1022.29
+2014-06,East,Furniture,2748.94
+2014-06,East,Office Supplies,1619.19
+2014-06,East,Technology,1481.3
+2014-06,South,Furniture,1824.32
+2014-06,South,Office Supplies,4366.14
+2014-06,South,Technology,12124.54
+2014-06,West,Furniture,3353.84
+2014-06,West,Office Supplies,2496.17
+2014-06,West,Technology,3842.21
+2014-07,Central,Furniture,2900.39
+2014-07,Central,Office Supplies,2421.1
+2014-07,Central,Technology,945.08
+2014-07,East,Furniture,2532.69
+2014-07,East,Office Supplies,2472.28
+2014-07,East,Technology,2578.13
+2014-07,South,Furniture,1494.3
+2014-07,South,Office Supplies,4179.64
+2014-07,South,Technology,2434.74
+2014-07,West,Furniture,3175.57
+2014-07,West,Office Supplies,2174.72
+2014-07,West,Technology,3845.31
+2014-08,Central,Furniture,3158.76
+2014-08,Central,Office Supplies,3209.04
+2014-08,Central,Technology,988.94
+2014-08,East,Furniture,2697.3
+2014-08,East,Office Supplies,2029.64
+2014-08,East,Technology,3040.92
+2014-08,South,Furniture,932.74
+2014-08,South,Office Supplies,1741.87
+2014-08,South,Technology,1706.1
+2014-08,West,Furniture,4349.59
+2014-08,West,Office Supplies,5695.0
+2014-08,West,Technology,3638.43
+2014-09,Central,Furniture,2676.39
+2014-09,Central,Office Supplies,3349.06
+2014-09,Central,Technology,961.81
+2014-09,East,Furniture,2545.11
+2014-09,East,Office Supplies,2070.21
+2014-09,East,Technology,2192.19
+2014-09,South,Furniture,1808.93
+2014-09,South,Office Supplies,1491.06
+2014-09,South,Technology,1540.55
+2014-09,West,Furniture,4254.67
+2014-09,West,Office Supplies,7293.0
+2014-09,West,Technology,4539.36
+2014-10,Central,Furniture,3362.47
+2014-10,Central,Office Supplies,6163.83
+2014-10,Central,Technology,6375.42
+2014-10,East,Furniture,4828.42
+2014-10,East,Office Supplies,3887.47
+2014-10,East,Technology,3323.73
+2014-10,South,Furniture,1341.21
+2014-10,South,Office Supplies,1933.87
+2014-10,South,Technology,2506.91
+2014-10,West,Furniture,5572.74
+2014-10,West,Office Supplies,7427.46
+2014-10,West,Technology,4984.44
+2014-11,Central,Furniture,2681.88
+2014-11,Central,Office Supplies,5556.21
+2014-11,Central,Technology,8464.69
+2014-11,East,Furniture,6750.45
+2014-11,East,Office Supplies,4330.25
+2014-11,East,Technology,2894.63
+2014-11,South,Furniture,1978.1
+2014-11,South,Office Supplies,2232.67
+2014-11,South,Technology,2645.68
+2014-11,West,Furniture,4228.35
+2014-11,West,Office Supplies,4445.87
+2014-11,West,Technology,4601.69
+2014-12,Central,Furniture,4203.03
+2014-12,Central,Office Supplies,7334.79
+2014-12,Central,Technology,9137.7
+2014-12,East,Furniture,9022.74
+2014-12,East,Office Supplies,7224.9
+2014-12,East,Technology,8300.29
+2014-12,South,Furniture,1715.04
+2014-12,South,Office Supplies,2286.37
+2014-12,South,Technology,2989.02
+2014-12,West,Furniture,5826.01
+2014-12,West,Office Supplies,5292.81
+2014-12,West,Technology,5736.71
+2015-01,Central,Furniture,3934.03
+2015-01,Central,Office Supplies,3818.95
+2015-01,Central,Technology,4364.23
+2015-01,East,Furniture,8032.62
+2015-01,East,Office Supplies,6149.78
+2015-01,East,Technology,10151.29
+2015-01,South,Furniture,3857.79
+2015-01,South,Office Supplies,1924.87
+2015-01,South,Technology,1776.79
+2015-01,West,Furniture,7400.99
+2015-01,West,Office Supplies,6855.22
+2015-01,West,Technology,6399.44
+2015-02,Central,Furniture,4534.1
+2015-02,Central,Office Supplies,3239.78
+2015-02,Central,Technology,2019.44
+2015-02,East,Furniture,6206.3
+2015-02,East,Office Supplies,5773.31
+2015-02,East,Technology,10815.39
+2015-02,South,Furniture,4673.02
+2015-02,South,Office Supplies,1683.29
+2015-02,South,Technology,1257.89
+2015-02,West,Furniture,7608.87
+2015-02,West,Office Supplies,6107.58
+2015-02,West,Technology,5966.47
+2015-03,Central,Furniture,2690.64
+2015-03,Central,Office Supplies,1327.18
+2015-03,Central,Technology,1624.7
+2015-03,East,Furniture,3979.79
+2015-03,East,Office Supplies,3331.9
+2015-03,East,Technology,5587.76
+2015-03,South,Furniture,4146.42
+2015-03,South,Office Supplies,857.81
+2015-03,South,Technology,351.97
+2015-03,West,Furniture,5570.46
+2015-03,West,Office Supplies,3549.1
+2015-03,West,Technology,2863.88
+2015-04,Central,Furniture,2250.18
+2015-04,Central,Office Supplies,677.14
+2015-04,Central,Technology,1309.3
+2015-04,East,Furniture,1550.39
+2015-04,East,Office Supplies,2805.98
+2015-04,East,Technology,1816.15
+2015-04,South,Furniture,2248.32
+2015-04,South,Office Supplies,3470.84
+2015-04,South,Technology,200.84
+2015-04,West,Furniture,3805.79
+2015-04,West,Office Supplies,1347.43
+2015-04,West,Technology,3304.28
+2015-05,Central,Furniture,2164.34
+2015-05,Central,Office Supplies,3032.35
+2015-05,Central,Technology,2327.28
+2015-05,East,Furniture,1846.85
+2015-05,East,Office Supplies,3380.73
+2015-05,East,Technology,2063.74
+2015-05,South,Furniture,2057.47
+2015-05,South,Office Supplies,3416.33
+2015-05,South,Technology,717.1
+2015-05,West,Furniture,3330.89
+2015-05,West,Office Supplies,2341.89
+2015-05,West,Technology,3875.26
+2015-06,Central,Furniture,3550.71
+2015-06,Central,Office Supplies,3377.12
+2015-06,Central,Technology,2790.81
+2015-06,East,Furniture,1608.54
+2015-06,East,Office Supplies,3263.32
+2015-06,East,Technology,2786.04
+2015-06,South,Furniture,1940.62
+2015-06,South,Office Supplies,3466.31
+2015-06,South,Technology,1081.76
+2015-06,West,Furniture,4546.28
+2015-06,West,Office Supplies,3412.99
+2015-06,West,Technology,5274.62
+2015-07,Central,Furniture,2416.75
+2015-07,Central,Office Supplies,3412.82
+2015-07,Central,Technology,2802.92
+2015-07,East,Furniture,2240.94
+2015-07,East,Office Supplies,3498.98
+2015-07,East,Technology,2433.24
+2015-07,South,Furniture,2385.25
+2015-07,South,Office Supplies,1856.55
+2015-07,South,Technology,1609.71
+2015-07,West,Furniture,2880.4
+2015-07,West,Office Supplies,2866.87
+2015-07,West,Technology,3680.28
+2015-08,Central,Furniture,2745.2
+2015-08,Central,Office Supplies,1447.28
+2015-08,Central,Technology,2986.87
+2015-08,East,Furniture,3246.95
+2015-08,East,Office Supplies,3368.62
+2015-08,East,Technology,3031.38
+2015-08,South,Furniture,1266.52
+2015-08,South,Office Supplies,1999.4
+2015-08,South,Technology,1318.01
+2015-08,West,Furniture,3816.21
+2015-08,West,Office Supplies,1998.01
+2015-08,West,Technology,2905.5
+2015-09,Central,Furniture,2398.44
+2015-09,Central,Office Supplies,1600.68
+2015-09,Central,Technology,3424.15
+2015-09,East,Furniture,3448.9
+2015-09,East,Office Supplies,4072.58
+2015-09,East,Technology,2839.11
+2015-09,South,Furniture,1201.52
+2015-09,South,Office Supplies,2118.09
+2015-09,South,Technology,2560.69
+2015-09,West,Furniture,4120.92
+2015-09,West,Office Supplies,1965.65
+2015-09,West,Technology,2815.19
+2015-10,Central,Furniture,3299.96
+2015-10,Central,Office Supplies,1464.2
+2015-10,Central,Technology,4050.63
+2015-10,East,Furniture,7061.59
+2015-10,East,Office Supplies,5129.69
+2015-10,East,Technology,6088.6
+2015-10,South,Furniture,1962.53
+2015-10,South,Office Supplies,2420.39
+2015-10,South,Technology,3342.49
+2015-10,West,Furniture,5526.89
+2015-10,West,Office Supplies,3859.61
+2015-10,West,Technology,2686.86
+2015-11,Central,Furniture,3579.29
+2015-11,Central,Office Supplies,1279.46
+2015-11,Central,Technology,3738.22
+2015-11,East,Furniture,5929.81
+2015-11,East,Office Supplies,4646.93
+2015-11,East,Technology,5697.71
+2015-11,South,Furniture,2266.21
+2015-11,South,Office Supplies,2966.58
+2015-11,South,Technology,3172.47
+2015-11,West,Furniture,5482.46
+2015-11,West,Office Supplies,5404.17
+2015-11,West,Technology,3680.39
+2015-12,Central,Furniture,4742.36
+2015-12,Central,Office Supplies,3110.37
+2015-12,Central,Technology,4200.82
+2015-12,East,Furniture,10633.08
+2015-12,East,Office Supplies,5115.32
+2015-12,East,Technology,9620.0
+2015-12,South,Furniture,3379.82
+2015-12,South,Office Supplies,4003.07
+2015-12,South,Technology,1818.36
+2015-12,West,Furniture,6149.71
+2015-12,West,Office Supplies,5482.27
+2015-12,West,Technology,3655.23
+2016-01,Central,Furniture,4846.25
+2016-01,Central,Office Supplies,3611.93
+2016-01,Central,Technology,6892.64
+2016-01,East,Furniture,8521.36
+2016-01,East,Office Supplies,3921.25
+2016-01,East,Technology,11211.4
+2016-01,South,Furniture,2081.27
+2016-01,South,Office Supplies,3503.41
+2016-01,South,Technology,607.98
+2016-01,West,Furniture,8308.7
+2016-01,West,Office Supplies,5556.97
+2016-01,West,Technology,6563.77
+2016-02,Central,Furniture,4988.76
+2016-02,Central,Office Supplies,3467.4
+2016-02,Central,Technology,6513.67
+2016-02,East,Furniture,8154.7
+2016-02,East,Office Supplies,4632.95
+2016-02,East,Technology,10347.25
+2016-02,South,Furniture,1752.05
+2016-02,South,Office Supplies,3297.22
+2016-02,South,Technology,1142.19
+2016-02,West,Furniture,7276.67
+2016-02,West,Office Supplies,3981.44
+2016-02,West,Technology,5442.14
+2016-03,Central,Furniture,2903.16
+2016-03,Central,Office Supplies,1079.69
+2016-03,Central,Technology,4583.53
+2016-03,East,Furniture,3209.61
+2016-03,East,Office Supplies,3028.97
+2016-03,East,Technology,5529.35
+2016-03,South,Furniture,1195.74
+2016-03,South,Office Supplies,3127.44
+2016-03,South,Technology,4682.51
+2016-03,West,Furniture,5159.77
+2016-03,West,Office Supplies,2950.36
+2016-03,West,Technology,4468.58
+2016-04,Central,Furniture,3319.87
+2016-04,Central,Office Supplies,2159.88
+2016-04,Central,Technology,1796.47
+2016-04,East,Furniture,2515.69
+2016-04,East,Office Supplies,2863.39
+2016-04,East,Technology,3539.84
+2016-04,South,Furniture,1086.86
+2016-04,South,Office Supplies,2601.97
+2016-04,South,Technology,4927.3
+2016-04,West,Furniture,1843.37
+2016-04,West,Office Supplies,2973.5
+2016-04,West,Technology,3937.25
+2016-05,Central,Furniture,2753.2
+2016-05,Central,Office Supplies,3261.42
+2016-05,Central,Technology,1808.87
+2016-05,East,Furniture,3231.79
+2016-05,East,Office Supplies,3372.22
+2016-05,East,Technology,6987.67
+2016-05,South,Furniture,1152.5
+2016-05,South,Office Supplies,2380.27
+2016-05,South,Technology,4681.34
+2016-05,West,Furniture,3640.46
+2016-05,West,Office Supplies,3510.04
+2016-05,West,Technology,4060.34
+2016-06,Central,Furniture,4271.14
+2016-06,Central,Office Supplies,4584.83
+2016-06,Central,Technology,2793.69
+2016-06,East,Furniture,3318.73
+2016-06,East,Office Supplies,4363.97
+2016-06,East,Technology,12907.18
+2016-06,South,Furniture,2012.12
+2016-06,South,Office Supplies,2316.31
+2016-06,South,Technology,2570.66
+2016-06,West,Furniture,5205.9
+2016-06,West,Office Supplies,3505.55
+2016-06,West,Technology,5233.25
+2016-07,Central,Furniture,3335.23
+2016-07,Central,Office Supplies,3284.89
+2016-07,Central,Technology,2653.29
+2016-07,East,Furniture,2687.89
+2016-07,East,Office Supplies,5330.48
+2016-07,East,Technology,10761.63
+2016-07,South,Furniture,2236.47
+2016-07,South,Office Supplies,1814.71
+2016-07,South,Technology,2566.27
+2016-07,West,Furniture,6645.3
+2016-07,West,Office Supplies,2020.33
+2016-07,West,Technology,5653.14
+2016-08,Central,Furniture,3233.33
+2016-08,Central,Office Supplies,3596.37
+2016-08,Central,Technology,2959.27
+2016-08,East,Furniture,2157.02
+2016-08,East,Office Supplies,5225.4
+2016-08,East,Technology,8043.91
+2016-08,South,Furniture,3213.34
+2016-08,South,Office Supplies,2045.46
+2016-08,South,Technology,2653.47
+2016-08,West,Furniture,6249.53
+2016-08,West,Office Supplies,2402.89
+2016-08,West,Technology,7393.94
+2016-09,Central,Furniture,2260.42
+2016-09,Central,Office Supplies,2697.24
+2016-09,Central,Technology,3117.2
+2016-09,East,Furniture,2730.68
+2016-09,East,Office Supplies,5302.74
+2016-09,East,Technology,2596.14
+2016-09,South,Furniture,2170.02
+2016-09,South,Office Supplies,1278.73
+2016-09,South,Technology,1255.85
+2016-09,West,Furniture,6742.92
+2016-09,West,Office Supplies,2524.26
+2016-09,West,Technology,7183.68
+2016-10,Central,Furniture,4605.34
+2016-10,Central,Office Supplies,3737.91
+2016-10,Central,Technology,3673.63
+2016-10,East,Furniture,3906.31
+2016-10,East,Office Supplies,7177.96
+2016-10,East,Technology,2614.32
+2016-10,South,Furniture,3363.15
+2016-10,South,Office Supplies,2026.19
+2016-10,South,Technology,2399.58
+2016-10,West,Furniture,7138.47
+2016-10,West,Office Supplies,3311.18
+2016-10,West,Technology,7809.41
+2016-11,Central,Furniture,4200.34
+2016-11,Central,Office Supplies,3879.59
+2016-11,Central,Technology,10034.59
+2016-11,East,Furniture,5247.3
+2016-11,East,Office Supplies,6877.46
+2016-11,East,Technology,3928.68
+2016-11,South,Furniture,2337.74
+2016-11,South,Office Supplies,1862.85
+2016-11,South,Technology,2365.34
+2016-11,West,Furniture,6797.34
+2016-11,West,Office Supplies,4842.0
+2016-11,West,Technology,6743.49
+2016-12,Central,Furniture,6460.53
+2016-12,Central,Office Supplies,4802.33
+2016-12,Central,Technology,10425.65
+2016-12,East,Furniture,6476.02
+2016-12,East,Office Supplies,6849.6
+2016-12,East,Technology,7666.0
+2016-12,South,Furniture,4048.22
+2016-12,South,Office Supplies,2973.96
+2016-12,South,Technology,4060.51
+2016-12,West,Furniture,8546.1
+2016-12,West,Office Supplies,6985.92
+2016-12,West,Technology,7208.66
+2017-01,Central,Furniture,7017.91
+2017-01,Central,Office Supplies,7302.73
+2017-01,Central,Technology,10187.44
+2017-01,East,Furniture,7589.49
+2017-01,East,Office Supplies,6876.61
+2017-01,East,Technology,9183.3
+2017-01,South,Furniture,3365.24
+2017-01,South,Office Supplies,3877.1
+2017-01,South,Technology,3434.83
+2017-01,West,Furniture,10947.93
+2017-01,West,Office Supplies,8859.55
+2017-01,West,Technology,6353.42
+2017-02,Central,Furniture,7523.43
+2017-02,Central,Office Supplies,10207.22
+2017-02,Central,Technology,5286.42
+2017-02,East,Furniture,6101.24
+2017-02,East,Office Supplies,6913.89
+2017-02,East,Technology,7148.68
+2017-02,South,Furniture,3240.38
+2017-02,South,Office Supplies,3639.86
+2017-02,South,Technology,4391.06
+2017-02,West,Furniture,9928.44
+2017-02,West,Office Supplies,7952.33
+2017-02,West,Technology,7004.72
+2017-03,Central,Furniture,5009.83
+2017-03,Central,Office Supplies,9126.6
+2017-03,Central,Technology,3993.46
+2017-03,East,Furniture,4359.19
+2017-03,East,Office Supplies,5854.74
+2017-03,East,Technology,3465.0
+2017-03,South,Furniture,1423.61
+2017-03,South,Office Supplies,2608.4
+2017-03,South,Technology,2410.36
+2017-03,West,Furniture,7030.64
+2017-03,West,Office Supplies,6414.93
+2017-03,West,Technology,6361.0
+2017-04,Central,Furniture,3859.66
+2017-04,Central,Office Supplies,6239.47
+2017-04,Central,Technology,4491.7
+2017-04,East,Furniture,1644.04
+2017-04,East,Office Supplies,2427.7
+2017-04,East,Technology,2426.9
+2017-04,South,Furniture,584.51
+2017-04,South,Office Supplies,1440.96
+2017-04,South,Technology,2885.72
+2017-04,West,Furniture,2452.37
+2017-04,West,Office Supplies,5455.53
+2017-04,West,Technology,10423.61
+2017-05,Central,Furniture,3481.34
+2017-05,Central,Office Supplies,2213.52
+2017-05,Central,Technology,2305.25
+2017-05,East,Furniture,2195.38
+2017-05,East,Office Supplies,3635.94
+2017-05,East,Technology,2412.46
+2017-05,South,Furniture,1435.96
+2017-05,South,Office Supplies,2872.2
+2017-05,South,Technology,2270.61
+2017-05,West,Furniture,2544.59
+2017-05,West,Office Supplies,4609.23
+2017-05,West,Technology,11673.73
+2017-06,Central,Furniture,4689.32
+2017-06,Central,Office Supplies,3712.72
+2017-06,Central,Technology,2569.52
+2017-06,East,Furniture,2427.77
+2017-06,East,Office Supplies,3889.3
+2017-06,East,Technology,2341.01
+2017-06,South,Furniture,3692.4
+2017-06,South,Office Supplies,3131.15
+2017-06,South,Technology,2909.12
+2017-06,West,Furniture,2480.61
+2017-06,West,Office Supplies,4876.23
+2017-06,West,Technology,13556.64
+2017-07,Central,Furniture,3988.75
+2017-07,Central,Office Supplies,4266.93
+2017-07,Central,Technology,1802.27
+2017-07,East,Furniture,3598.98
+2017-07,East,Office Supplies,4617.56
+2017-07,East,Technology,3127.61
+2017-07,South,Furniture,4394.0
+2017-07,South,Office Supplies,3288.95
+2017-07,South,Technology,2874.19
+2017-07,West,Furniture,4229.83
+2017-07,West,Office Supplies,4286.19
+2017-07,West,Technology,7679.92
+2017-08,Central,Furniture,4392.89
+2017-08,Central,Office Supplies,5214.39
+2017-08,Central,Technology,2427.01
+2017-08,East,Furniture,3626.47
+2017-08,East,Office Supplies,3500.98
+2017-08,East,Technology,4969.42
+2017-08,South,Furniture,4090.12
+2017-08,South,Office Supplies,1884.23
+2017-08,South,Technology,2370.36
+2017-08,West,Furniture,5091.02
+2017-08,West,Office Supplies,4120.97
+2017-08,West,Technology,9614.75
+2017-09,Central,Furniture,2917.27
+2017-09,Central,Office Supplies,4058.48
+2017-09,Central,Technology,3137.63
+2017-09,East,Furniture,5940.78
+2017-09,East,Office Supplies,6142.62
+2017-09,East,Technology,5283.54
+2017-09,South,Furniture,2084.7
+2017-09,South,Office Supplies,2321.19
+2017-09,South,Technology,3732.83
+2017-09,West,Furniture,5712.11
+2017-09,West,Office Supplies,8074.51
+2017-09,West,Technology,8686.47
+2017-10,Central,Furniture,2806.94
+2017-10,Central,Office Supplies,3985.3
+2017-10,Central,Technology,4896.58
+2017-10,East,Furniture,8158.78
+2017-10,East,Office Supplies,7756.25
+2017-10,East,Technology,7663.67
+2017-10,South,Furniture,1727.3
+2017-10,South,Office Supplies,4082.79
+2017-10,South,Technology,2784.61
+2017-10,West,Furniture,7568.9
+2017-10,West,Office Supplies,10166.64
+2017-10,West,Technology,9052.95
+2017-11,Central,Furniture,3184.56
+2017-11,Central,Office Supplies,4156.46
+2017-11,Central,Technology,5517.58
+2017-11,East,Furniture,9227.0
+2017-11,East,Office Supplies,7882.16
+2017-11,East,Technology,13663.56
+2017-11,South,Furniture,3577.51
+2017-11,South,Office Supplies,5242.69
+2017-11,South,Technology,2955.04
+2017-11,West,Furniture,7898.42
+2017-11,West,Office Supplies,13316.14
+2017-11,West,Technology,5734.09
+2017-12,Central,Furniture,4843.26
+2017-12,Central,Office Supplies,5478.28
+2017-12,Central,Technology,5741.77
+2017-12,East,Furniture,9959.56
+2017-12,East,Office Supplies,8821.74
+2017-12,East,Technology,20946.48
+2017-12,South,Furniture,5544.76
+2017-12,South,Office Supplies,6327.06
+2017-12,South,Technology,6507.94
+2017-12,West,Furniture,11321.25
+2017-12,West,Office Supplies,10478.85
+2017-12,West,Technology,6301.95

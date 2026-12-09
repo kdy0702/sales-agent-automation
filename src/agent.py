@@ -1,0 +1,801 @@
+"""M3: AI Sales Strategy Agent with dual execution mode and grounding verification."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal, Optional
+
+import requests
+from pydantic import BaseModel, Field
+
+IssueType = Literal["Target Miss", "Margin Erosion", "MoM Drop"]
+ExecutionMode = Literal["online_anthropic", "online_gemini", "offline_rule_based"]
+
+POLICY_CONSTANTS: set[float] = {0.0, 5.0, 15.0, -15.0, 20.0, 80.0, 100.0}
+NUMERIC_FIELDS: tuple[str, ...] = (
+    "sales",
+    "profit",
+    "profit_margin_pct",
+    "avg_discount_pct",
+    "target_sales",
+    "achievement_rate_pct",
+    "mom_growth_pct",
+)
+
+
+class ActionPlan(BaseModel):
+    """Concrete, accountable action plan for an underperforming segment."""
+
+    actions: list[str] = Field(..., min_length=1)
+    recommended_discount_cap_pct: float = Field(..., ge=0.0, le=50.0)
+    owner: str = Field(..., min_length=1)
+    expected_sales_recovery: float = Field(..., ge=0.0)
+    expected_profit_recovery: float = Field(..., ge=0.0)
+    expected_impact_summary: str = Field(..., min_length=1)
+
+
+class CitedMetrics(BaseModel):
+    """Exact metrics cited from M2 analysis_summary.json."""
+
+    sales: float
+    profit: float
+    profit_margin_pct: Optional[float] = None
+    avg_discount_pct: float
+    target_sales: Optional[float] = None
+    achievement_rate_pct: Optional[float] = None
+    mom_growth_pct: Optional[float] = None
+    year_month: Optional[str] = None
+    region: Optional[str] = None
+    category: Optional[str] = None
+    sub_category: Optional[str] = None
+
+
+class StrategyItem(BaseModel):
+    """4-element sales strategy item with grounding verification metadata."""
+
+    priority: int = Field(..., ge=1)
+    target_segment: str = Field(..., min_length=1)
+    issue_type: IssueType
+    root_cause: str = Field(..., min_length=1)
+    action_plan: ActionPlan
+    cited_metrics: CitedMetrics
+    grounding_verified: bool = False
+    grounding_details: list[str] = Field(default_factory=list)
+
+
+class StrategyPlan(BaseModel):
+    """Top-level M3 output schema persisted to outputs/strategy_plan.json."""
+
+    generated_at: str
+    execution_mode: ExecutionMode
+    prompt_version: str = "v3"
+    source_summary_path: str
+    overall_grounding_verified: bool
+    verified_count: int = Field(..., ge=0)
+    total_strategies: int = Field(..., ge=0)
+    executive_diagnosis: str
+    strategies: list[StrategyItem]
+
+
+def _load_summary_dict(
+    summary: dict[str, Any] | str | Path,
+) -> tuple[dict[str, Any], str]:
+    """Load analysis_summary.json if a path is passed, or return dict directly."""
+    if isinstance(summary, dict):
+        return summary, "in_memory_dict"
+    path = Path(summary)
+    if not path.exists():
+        raise FileNotFoundError(f"Analysis summary JSON not found: {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data, str(path)
+
+
+def _extract_numbers_from_text(text: str) -> list[float]:
+    """Extract numeric values from text while ignoring YYYY-MM calendar tokens."""
+    # Remove YYYY-MM date strings (e.g. 2015-01) so '-01' is not parsed as -1.
+    cleaned = re.sub(r"\b\d{4}-\d{2}(?:-\d{2})?\b", " ", text)
+    # Normalize '-$1,234.56' and '$-1,234.56' into '-1234.56'.
+    cleaned = cleaned.replace("-$", "-").replace("$-", "-").replace("$", "")
+    matches = re.findall(r"(?<![A-Za-z0-9_.])(-?\d[\d,]*(?:\.\d+)?)", cleaned)
+    values: list[float] = []
+    for raw in matches:
+        try:
+            values.append(float(raw.replace(",", "")))
+        except ValueError:
+            continue
+    return values
+
+
+def _collect_candidate_records(summary: dict[str, Any]) -> list[dict[str, Any]]:
+    """Collect all verifiable segment/summary records from M2 analysis_summary."""
+    candidates: list[dict[str, Any]] = []
+    under = summary.get("underperforming_segments", {})
+
+    for rec in under.get("margin_erosion", {}).get("by_sub_category", []):
+        candidates.append({"_kind": "sub_category", **rec})
+    for rec in summary.get("by_sub_category", []):
+        candidates.append({"_kind": "sub_category", **rec})
+
+    for rec in under.get("multi_flag_critical", []):
+        candidates.append({"_kind": "segment_month", **rec})
+    for rec in under.get("target_miss", []):
+        candidates.append({"_kind": "segment_month", **rec})
+    for rec in under.get("margin_erosion", {}).get("by_region_category_month", []):
+        candidates.append({"_kind": "segment_month", **rec})
+    for rec in under.get("mom_drop", {}).get("by_region_category_month", []):
+        candidates.append({"_kind": "segment_month", **rec})
+
+    for rec in under.get("mom_drop", {}).get("monthly_overall", []):
+        candidates.append({"_kind": "monthly", **rec})
+    for rec in summary.get("monthly_trend", []):
+        candidates.append({"_kind": "monthly", **rec})
+
+    for rec in summary.get("by_region_category", []):
+        candidates.append({"_kind": "region_category", **rec})
+    for rec in summary.get("by_region", []):
+        candidates.append({"_kind": "region", **rec})
+    for rec in summary.get("by_category", []):
+        candidates.append({"_kind": "category", **rec})
+
+    return candidates
+
+
+def _score_candidate_match(
+    item: StrategyItem, rec: dict[str, Any]
+) -> tuple[int, bool]:
+    """Score how well a candidate M2 record matches a StrategyItem's identifiers."""
+    cited = item.cited_metrics
+    seg_lower = item.target_segment.lower()
+    score = 0
+
+    for id_key in ("year_month", "region", "category", "sub_category"):
+        cited_val = getattr(cited, id_key)
+        rec_val = rec.get(id_key)
+        if cited_val is not None:
+            if rec_val is None or str(rec_val).lower() != str(cited_val).lower():
+                return -1, False
+            score += 4
+
+    # Ensure at least one identifier in the candidate record appears in target_segment
+    id_hits = 0
+    for id_key in ("sub_category", "region", "category", "year_month"):
+        rec_val = rec.get(id_key)
+        if rec_val:
+            if str(rec_val).lower() in seg_lower:
+                id_hits += 1
+                score += 2
+            elif id_key == "sub_category" and rec.get("_kind") == "sub_category":
+                return -1, False
+
+    if id_hits == 0:
+        return -1, False
+
+    # Prefer closer sales/profit matches when multiple grains share identifiers
+    if rec.get("sales") is not None and abs(float(rec["sales"]) - cited.sales) <= 0.05:
+        score += 3
+    if (
+        rec.get("profit") is not None
+        and abs(float(rec["profit"]) - cited.profit) <= 0.05
+    ):
+        score += 3
+
+    return score, True
+
+
+def verify_strategy_item_grounding(
+    item: StrategyItem, analysis_summary: dict[str, Any]
+) -> tuple[bool, list[str]]:
+    """Verify a single StrategyItem against M2 analysis_summary.json."""
+    reasons: list[str] = []
+    candidates = _collect_candidate_records(analysis_summary)
+
+    best_rec: dict[str, Any] | None = None
+    best_score = -1
+    for rec in candidates:
+        score, compatible = _score_candidate_match(item, rec)
+        if compatible and score > best_score:
+            best_score = score
+            best_rec = rec
+
+    if best_rec is None:
+        reasons.append(
+            f"target_segment '{item.target_segment}' does not match any verified segment in analysis_summary.json."
+        )
+        return False, reasons
+
+    # Verify required segment identifiers appear in target_segment
+    seg_lower = item.target_segment.lower()
+    for id_key in ("sub_category", "region", "category", "year_month"):
+        rec_val = best_rec.get(id_key)
+        if rec_val and str(rec_val).lower() not in seg_lower:
+            reasons.append(
+                f"target_segment '{item.target_segment}' omits matched identifier {id_key}='{rec_val}'."
+            )
+
+    # Verify all non-None cited_metrics values match the source record
+    for field in NUMERIC_FIELDS:
+        cited_val = getattr(item.cited_metrics, field)
+        if cited_val is None:
+            continue
+        source_val = best_rec.get(field)
+        if source_val is None:
+            reasons.append(
+                f"cited_metrics.{field}={cited_val} has no source value in matched record (source is null)."
+            )
+            continue
+        if abs(float(cited_val) - float(source_val)) > 0.05:
+            reasons.append(
+                f"cited_metrics.{field}={cited_val} mismatches source value {source_val}."
+            )
+
+    # Collect allowed numeric values from matched record and overall_kpi
+    record_numbers: list[float] = []
+    for field in (*NUMERIC_FIELDS, "order_count", "quantity", "prev_sales", "sales_share_pct"):
+        val = best_rec.get(field)
+        if val is not None:
+            fval = float(val)
+            record_numbers.extend([fval, abs(fval)])
+
+    overall_numbers: list[float] = []
+    overall_kpi = analysis_summary.get("overall_kpi", {})
+    for val in overall_kpi.values():
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            fval = float(val)
+            overall_numbers.extend([fval, abs(fval)])
+
+    allowed_numbers = set(record_numbers) | set(overall_numbers) | POLICY_CONSTANTS
+
+    extracted = _extract_numbers_from_text(item.root_cause)
+
+    def _matches_any(num: float, pool: set[float] | list[float]) -> bool:
+        return any(
+            abs(num - ref) <= max(0.05, abs(ref) * 1e-4) for ref in pool
+        )
+
+    matched_record_count = sum(
+        1 for num in extracted if _matches_any(num, record_numbers)
+    )
+    if matched_record_count < 2:
+        reasons.append(
+            "root_cause must cite at least 2 exact numeric figures from the matched analysis_summary record."
+        )
+
+    ungrounded: list[float] = []
+    for num in extracted:
+        if _matches_any(num, allowed_numbers):
+            continue
+        # Allow calendar years (2014..2030) and small ordinal integers (1..12)
+        if num.is_integer() and (2014 <= num <= 2030 or 1 <= num <= 12):
+            continue
+        ungrounded.append(num)
+
+    if ungrounded:
+        reasons.append(
+            f"root_cause contains ungrounded numeric figure(s) not in analysis_summary.json: {ungrounded}."
+        )
+
+    if reasons:
+        return False, reasons
+
+    return True, [
+        f"Verified against M2 record ({best_rec.get('_kind')}) with {matched_record_count} cited figures."
+    ]
+
+
+def verify_grounding(
+    plan: StrategyPlan, analysis_summary: dict[str, Any]
+) -> StrategyPlan:
+    """Verify every strategy in StrategyPlan against M2 analysis_summary.json."""
+    verified_count = 0
+    updated_strategies: list[StrategyItem] = []
+
+    for item in plan.strategies:
+        ok, details = verify_strategy_item_grounding(item, analysis_summary)
+        if ok:
+            verified_count += 1
+        updated_strategies.append(
+            item.model_copy(
+                update={"grounding_verified": ok, "grounding_details": details}
+            )
+        )
+
+    total = len(updated_strategies)
+    return plan.model_copy(
+        update={
+            "strategies": updated_strategies,
+            "verified_count": verified_count,
+            "total_strategies": total,
+            "overall_grounding_verified": (total > 0 and verified_count == total),
+        }
+    )
+
+
+def build_v3_prompt(summary: dict[str, Any]) -> str:
+    """Construct the v3 Zero-Hallucination strategy generation prompt."""
+    under = summary.get("underperforming_segments", {})
+    payload = {
+        "overall_kpi": summary.get("overall_kpi", {}),
+        "by_region": summary.get("by_region", []),
+        "by_category": summary.get("by_category", []),
+        "by_region_category": summary.get("by_region_category", []),
+        "margin_erosion_by_sub_category": under.get("margin_erosion", {}).get(
+            "by_sub_category", []
+        ),
+        "top_multi_flag_critical": under.get("multi_flag_critical", [])[:5],
+        "top_target_miss": under.get("target_miss", [])[:5],
+        "top_mom_drop_segments": under.get("mom_drop", {}).get(
+            "by_region_category_month", []
+        )[:5],
+        "top_mom_drop_monthly": under.get("mom_drop", {}).get(
+            "monthly_overall", []
+        )[:3],
+    }
+    schema_hint = json.dumps(StrategyPlan.model_json_schema(), ensure_ascii=False)
+    return (
+        "당신은 B2B/리테일 영업 성과 진단 수석 컨설턴트입니다.\n"
+        "아래 M2 Python 계산 JSON만 근거로 사용하여 4요소 영업 전략을 JSON으로 생성하세요.\n"
+        "규칙:\n"
+        "1. 수치 환각 절대 금지: root_cause와 cited_metrics에는 입력 JSON에 실재하는 정확한 수치만 인용하세요.\n"
+        "2. target_segment에는 매칭된 구간명(Region, Category, Sub-Category, Year-Month)을 반드시 포함하세요.\n"
+        "3. issue_type은 'Target Miss', 'Margin Erosion', 'MoM Drop' 중 하나만 사용하세요.\n"
+        "4. action_plan에는 구체 실행 액션 목록(actions), recommended_discount_cap_pct, owner, "
+        "expected_sales_recovery, expected_profit_recovery, expected_impact_summary를 반드시 포함하세요.\n"
+        f"5. 출력은 반드시 다음 Pydantic JSON 스키마를 준수하는 순수 JSON 객체여야 합니다:\n{schema_hint}\n\n"
+        f"입력 M2 분석 JSON:\n{json.dumps(payload, ensure_ascii=False)}"
+    )
+
+
+def _extract_json_object(raw_text: str) -> dict[str, Any]:
+    """Extract a JSON object from raw LLM response text (handling fenced blocks)."""
+    text = raw_text.strip()
+    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
+    if fence_match:
+        text = fence_match.group(1)
+    else:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            text = text[start : end + 1]
+    return json.loads(text)
+
+
+def _call_anthropic_api(prompt: str, api_key: str) -> dict[str, Any]:
+    """Call Anthropic Messages API and parse JSON response."""
+    model = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-20250514")
+    resp = requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        },
+        json={
+            "model": model,
+            "max_tokens": 3000,
+            "temperature": 0.1,
+            "messages": [{"role": "user", "content": prompt}],
+        },
+        timeout=30,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    text_blocks = [
+        blk.get("text", "")
+        for blk in data.get("content", [])
+        if blk.get("type") == "text"
+    ]
+    return _extract_json_object("\n".join(text_blocks))
+
+
+def _call_gemini_api(prompt: str, api_key: str) -> dict[str, Any]:
+    """Call Google Gemini generateContent REST API and parse JSON response."""
+    model = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{model}:generateContent?key={api_key}"
+    )
+    resp = requests.post(
+        url,
+        headers={"content-type": "application/json"},
+        json={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "responseMimeType": "application/json",
+            },
+        },
+        timeout=30,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    parts = data["candidates"][0]["content"]["parts"]
+    combined = "\n".join(p.get("text", "") for p in parts)
+    return _extract_json_object(combined)
+
+
+def _fmt_money(val: float) -> str:
+    return f"-${abs(val):,.2f}" if val < 0 else f"${val:,.2f}"
+
+
+def _build_subcat_margin_strategy(
+    rec: dict[str, Any], priority: int
+) -> StrategyItem:
+    cat = rec["category"]
+    subcat = rec["sub_category"]
+    sales = float(rec["sales"])
+    profit = float(rec["profit"])
+    margin = rec.get("profit_margin_pct")
+    discount = float(rec["avg_discount_pct"])
+
+    cap = 10.0 if discount >= 25.0 else 12.0
+    if profit < 0:
+        expected_profit = round(abs(profit) + sales * 0.03, 2)
+    else:
+        expected_profit = round(sales * 0.04, 2)
+    expected_sales = round(sales * 0.05, 2)
+
+    margin_str = f"{margin}%" if margin is not None else "N/A"
+    root_cause = (
+        f"[{cat} > {subcat}] 매출은 {_fmt_money(sales)} 규모이나 평균 할인율 {discount}%의 "
+        f"과도한 프로모션(기준 20% 이상)으로 이익률 {margin_str}, 총이익 {_fmt_money(profit)}을 "
+        f"기록한 전형적인 마진 훼손(허수 매출) 구간입니다."
+    )
+    action_plan = ActionPlan(
+        actions=[
+            f"{subcat} 품목 할인율 상한선({cap}%) 설정 및 20% 초과 할인 시 영업본부장 사전 승인제 도입",
+            f"단품 저가 할인 중단 및 고마진 연관 품목 번들링(예: Chairs/Accessories 묶음 판매) 전환",
+            f"원가·물류비 비중이 높은 저마진 SKU 단종 또는 최소 주문 수량(MOQ) 상향",
+        ],
+        recommended_discount_cap_pct=cap,
+        owner=f"{cat} MD팀 & 영업기획팀",
+        expected_sales_recovery=expected_sales,
+        expected_profit_recovery=expected_profit,
+        expected_impact_summary=(
+            f"할인율 {cap}% 이하 통제 시 연간 이익 약 {_fmt_money(expected_profit)} 개선 "
+            f"(적자 해소 및 이익률 5% 이상 정상화 목표)"
+        ),
+    )
+    return StrategyItem(
+        priority=priority,
+        target_segment=f"{cat} > {subcat} (전체 기간 소분류)",
+        issue_type="Margin Erosion",
+        root_cause=root_cause,
+        action_plan=action_plan,
+        cited_metrics=CitedMetrics(
+            sales=sales,
+            profit=profit,
+            profit_margin_pct=margin,
+            avg_discount_pct=discount,
+            category=cat,
+            sub_category=subcat,
+        ),
+    )
+
+
+def _build_segment_strategy(
+    rec: dict[str, Any],
+    issue_type: IssueType,
+    priority: int,
+) -> StrategyItem:
+    ym = str(rec["year_month"])
+    reg = str(rec["region"])
+    cat = str(rec["category"])
+    sales = float(rec["sales"])
+    profit = float(rec["profit"])
+    margin = rec.get("profit_margin_pct")
+    discount = float(rec.get("avg_discount_pct", 0.0))
+    target_sales = rec.get("target_sales")
+    ach = rec.get("achievement_rate_pct")
+    mom = rec.get("mom_growth_pct")
+    prev_sales = rec.get("prev_sales")
+
+    margin_str = f"{margin}%" if margin is not None else "N/A"
+    target_str = _fmt_money(float(target_sales)) if target_sales is not None else "N/A"
+    ach_str = f"{ach}%" if ach is not None else "N/A"
+    mom_str = f"{mom}%" if mom is not None else "N/A"
+    prev_str = _fmt_money(float(prev_sales)) if prev_sales is not None else "N/A"
+
+    if issue_type == "Target Miss":
+        gap = max(0.0, (float(target_sales) - sales) if target_sales is not None else sales * 0.2)
+        expected_sales = round(gap * 0.6, 2)
+        expected_profit = round(
+            max(abs(profit) * 0.8 if profit < 0 else 0.0, expected_sales * 0.10), 2
+        )
+        cap = 15.0
+        root_cause = (
+            f"[{ym} | {reg} - {cat}] 월간 목표 {target_str} 대비 실적 {_fmt_money(sales)}로 "
+            f"목표 달성률 {ach_str}(기준 80% 미만)에 그쳤으며, 평균 할인율 {discount}% 적용 결과 "
+            f"이익 {_fmt_money(profit)}(이익률 {margin_str})로 수익성과 물량이 동반 부진했습니다."
+        )
+        actions = [
+            f"{reg} 권역 {cat} 핵심 휴면·이탈 고객 대상 리타겟팅 파이프라인 점검 및 주간 진척률 트래킹",
+            f"할인율 상한 {cap}% 내 성과 연동 인센티브(수량 조건부 리베이트)로 목표 80% 이상 회복 유도",
+            f"차월 목표 대비 부족분({_fmt_money(gap)}) 만회를 위한 조기 발주 프로모션 집중 배치",
+        ]
+    elif issue_type == "MoM Drop":
+        drop_gap = max(0.0, (float(prev_sales) - sales) if prev_sales is not None else sales * 0.25)
+        expected_sales = round(drop_gap * 0.5, 2)
+        expected_profit = round(max(expected_sales * 0.12, abs(profit) * 0.5), 2)
+        cap = 12.0
+        root_cause = (
+            f"[{ym} | {reg} - {cat}] 전월 매출 {prev_str}에서 당월 {_fmt_money(sales)}로 "
+            f"MoM 증감률 {mom_str}(기준 -15% 이하) 급락이 발생했고, 목표 달성률 {ach_str}, "
+            f"이익 {_fmt_money(profit)}(이익률 {margin_str}, 할인율 {discount}%)로 급격히 위축되었습니다."
+        )
+        actions = [
+            f"{reg} 권역 {cat} 전월 대비 수주 급감({mom_str}) 원인 거래처별 이탈 여부 즉시 인터뷰 및 복구",
+            f"월초 조기 파이프라인 30% 선확보로 월말 급락 방지 및 할인율 {cap}% 이내 방어",
+            "반복 계절성 비수기 구간에 대한 선제적 연간 계약(Annual Blanket Order) 전환 추진",
+        ]
+    else:  # Margin Erosion
+        cap = 10.0 if discount >= 25.0 else 15.0
+        expected_sales = round(sales * 0.10, 2)
+        expected_profit = round(
+            (abs(profit) + sales * 0.05) if profit < 0 else sales * 0.05, 2
+        )
+        root_cause = (
+            f"[{ym} | {reg} - {cat}] 매출 {_fmt_money(sales)}(목표 달성률 {ach_str}) 대비 "
+            f"평균 할인율 {discount}% 과다 집행으로 이익 {_fmt_money(profit)}, "
+            f"이익률 {margin_str}의 심각한 마진 훼손이 발생했습니다."
+        )
+        actions = [
+            f"{reg} 권역 {cat} 영업사원 임의 할인 전결권 축소 및 할인율 상한 {cap}% 준수 강제",
+            "적자 유발 주문 건의 운임·할인 구조 재점검 및 고마진 제품군 교차판매(Cross-sell) 의무화",
+        ]
+
+    return StrategyItem(
+        priority=priority,
+        target_segment=f"{ym} | {reg} > {cat}",
+        issue_type=issue_type,
+        root_cause=root_cause,
+        action_plan=ActionPlan(
+            actions=actions,
+            recommended_discount_cap_pct=cap,
+            owner=f"{reg} 권역 영업팀 & {cat} 카테고리 매니저",
+            expected_sales_recovery=expected_sales,
+            expected_profit_recovery=expected_profit,
+            expected_impact_summary=(
+                f"차월 매출 +{_fmt_money(expected_sales)} 및 이익 +{_fmt_money(expected_profit)} 회복 기대"
+            ),
+        ),
+        cited_metrics=CitedMetrics(
+            sales=sales,
+            profit=profit,
+            profit_margin_pct=margin,
+            avg_discount_pct=discount,
+            target_sales=float(target_sales) if target_sales is not None else None,
+            achievement_rate_pct=ach,
+            mom_growth_pct=mom,
+            year_month=ym,
+            region=reg,
+            category=cat,
+        ),
+    )
+
+
+def _generate_offline_strategies(
+    summary: dict[str, Any], source_summary_path: str
+) -> StrategyPlan:
+    """Deterministically generate grounded 4-element strategies without an LLM API."""
+    under = summary.get("underperforming_segments", {})
+    subcat_erosions = under.get("margin_erosion", {}).get("by_sub_category", [])
+    multi_critical = under.get("multi_flag_critical", [])
+    target_misses = under.get("target_miss", [])
+    mom_drops = under.get("mom_drop", {}).get("by_region_category_month", [])
+    seg_erosions = under.get("margin_erosion", {}).get(
+        "by_region_category_month", []
+    )
+
+    strategies: list[StrategyItem] = []
+    seen_segments: set[tuple[str, str, str]] = set()
+    priority = 1
+
+    # 1. Top Margin Erosion Sub-Categories (Tables, Bookcases, Machines, etc.)
+    for sub in subcat_erosions[:3]:
+        strategies.append(_build_subcat_margin_strategy(sub, priority=priority))
+        priority += 1
+
+    # 2. Top Target Miss (prefer non-zero sales multi-flag critical, else first target_miss)
+    miss_candidates = [
+        r for r in multi_critical if "target_miss" in r.get("flags", []) and r["sales"] > 0
+    ] or [r for r in target_misses if r["sales"] > 0] or target_misses
+    if miss_candidates:
+        rec = miss_candidates[0]
+        seen_segments.add((rec["year_month"], rec["region"], rec["category"]))
+        strategies.append(
+            _build_segment_strategy(rec, issue_type="Target Miss", priority=priority)
+        )
+        priority += 1
+
+    # 3. Top MoM Drop (prefer non-zero sales unseen segment)
+    mom_candidates = [
+        r
+        for r in mom_drops
+        if r["sales"] > 0
+        and (r["year_month"], r["region"], r["category"]) not in seen_segments
+    ] or [
+        r
+        for r in mom_drops
+        if (r["year_month"], r["region"], r["category"]) not in seen_segments
+    ] or mom_drops
+    if mom_candidates:
+        rec = mom_candidates[0]
+        seen_segments.add((rec["year_month"], rec["region"], rec["category"]))
+        strategies.append(
+            _build_segment_strategy(rec, issue_type="MoM Drop", priority=priority)
+        )
+        priority += 1
+
+    # 4. Worst monthly Margin Erosion segment not yet covered
+    seg_erosion_candidates = [
+        r
+        for r in seg_erosions
+        if (r["year_month"], r["region"], r["category"]) not in seen_segments
+    ]
+    if seg_erosion_candidates:
+        rec = seg_erosion_candidates[0]
+        seen_segments.add((rec["year_month"], rec["region"], rec["category"]))
+        strategies.append(
+            _build_segment_strategy(rec, issue_type="Margin Erosion", priority=priority)
+        )
+        priority += 1
+
+    # Fallback if summary had minimal data (e.g., synthetic unit tests)
+    if not strategies:
+        for reg in summary.get("by_region", [])[:1]:
+            sales = float(reg["sales"])
+            profit = float(reg["profit"])
+            margin = reg.get("profit_margin_pct")
+            discount = float(reg["avg_discount_pct"])
+            strategies.append(
+                StrategyItem(
+                    priority=1,
+                    target_segment=f"{reg['region']} 권역 전체",
+                    issue_type="Target Miss",
+                    root_cause=(
+                        f"[{reg['region']}] 매출 {_fmt_money(sales)}, 이익 {_fmt_money(profit)}, "
+                        f"이익률 {margin}% 수준으로 권역별 수익 구조 점검이 필요합니다."
+                    ),
+                    action_plan=ActionPlan(
+                        actions=["권역 내 핵심 품목 할인율 관리 및 파이프라인 재정비"],
+                        recommended_discount_cap_pct=15.0,
+                        owner=f"{reg['region']} 권역 영업팀",
+                        expected_sales_recovery=round(sales * 0.05, 2),
+                        expected_profit_recovery=round(max(sales * 0.02, 0.0), 2),
+                        expected_impact_summary="권역 영업 효율 5% 개선 기대",
+                    ),
+                    cited_metrics=CitedMetrics(
+                        sales=sales,
+                        profit=profit,
+                        profit_margin_pct=margin,
+                        avg_discount_pct=discount,
+                        target_sales=reg.get("target_sales"),
+                        achievement_rate_pct=reg.get("achievement_rate_pct"),
+                        region=reg["region"],
+                    ),
+                )
+            )
+
+    kpi = summary.get("overall_kpi", {})
+    counts = under.get("summary_counts", {})
+    exec_diag = (
+        f"전사 누적 매출 {_fmt_money(float(kpi.get('total_sales', 0.0)))}, "
+        f"이익 {_fmt_money(float(kpi.get('total_profit', 0.0)))}("
+        f"이익률 {kpi.get('overall_profit_margin_pct')}%), 목표 달성률 "
+        f"{kpi.get('overall_achievement_rate_pct')}%로 외형 대비 할인 과다("
+        f"평균 {kpi.get('avg_discount_pct')}%)에 따른 수익성 누수가 핵심 리스크입니다. "
+        f"3중 저성과 탐지 결과 Target Miss {counts.get('target_miss_count', 0)}건, "
+        f"Margin Erosion 소분류 {counts.get('margin_erosion_sub_category_count', 0)}개/"
+        f"세그먼트 {counts.get('margin_erosion_segment_count', 0)}건, "
+        f"복합 위기 {counts.get('multi_flag_critical_count', 0)}건이 식별되었습니다."
+    )
+
+    return StrategyPlan(
+        generated_at=datetime.now(timezone.utc).isoformat(),
+        execution_mode="offline_rule_based",
+        prompt_version="v3",
+        source_summary_path=source_summary_path,
+        overall_grounding_verified=False,
+        verified_count=0,
+        total_strategies=len(strategies),
+        executive_diagnosis=exec_diag,
+        strategies=strategies,
+    )
+
+
+def generate_strategy_plan(
+    summary: dict[str, Any] | str | Path = "outputs/analysis_summary.json",
+    output_path: str | Path | None = "outputs/strategy_plan.json",
+    offline: bool = False,
+) -> StrategyPlan:
+    """Generate and grounding-verify M3 sales strategy plan (online or offline fallback)."""
+    summary_dict, source_label = _load_summary_dict(summary)
+    plan: StrategyPlan | None = None
+
+    if not offline:
+        anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+        gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        prompt = build_v3_prompt(summary_dict)
+
+        if anthropic_key:
+            try:
+                raw_json = _call_anthropic_api(prompt, anthropic_key)
+                raw_json["execution_mode"] = "online_anthropic"
+                raw_json["prompt_version"] = "v3"
+                raw_json["source_summary_path"] = source_label
+                raw_json.setdefault(
+                    "generated_at", datetime.now(timezone.utc).isoformat()
+                )
+                plan = StrategyPlan.model_validate(raw_json)
+            except Exception:
+                plan = None
+        elif gemini_key:
+            try:
+                raw_json = _call_gemini_api(prompt, gemini_key)
+                raw_json["execution_mode"] = "online_gemini"
+                raw_json["prompt_version"] = "v3"
+                raw_json["source_summary_path"] = source_label
+                raw_json.setdefault(
+                    "generated_at", datetime.now(timezone.utc).isoformat()
+                )
+                plan = StrategyPlan.model_validate(raw_json)
+            except Exception:
+                plan = None
+
+    if plan is None:
+        plan = _generate_offline_strategies(
+            summary_dict, source_summary_path=source_label
+        )
+
+    verified_plan = verify_grounding(plan, summary_dict)
+
+    if output_path is not None:
+        out_file = Path(output_path)
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(
+            verified_plan.model_dump_json(indent=2),
+            encoding="utf-8",
+        )
+
+    return verified_plan
+
+
+def _build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="M3: Generate grounding-verified sales strategies from analysis_summary.json."
+    )
+    parser.add_argument(
+        "--input",
+        default="outputs/analysis_summary.json",
+        help="Input M2 analysis_summary.json path.",
+    )
+    parser.add_argument(
+        "--output",
+        default="outputs/strategy_plan.json",
+        help="Output strategy_plan.json path.",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Force deterministic offline rule-based strategy generation.",
+    )
+    return parser
+
+
+if __name__ == "__main__":
+    args = _build_cli_parser().parse_args()
+    result = generate_strategy_plan(
+        summary=args.input,
+        output_path=args.output,
+        offline=args.offline,
+    )
+    print(
+        f"Saved strategy plan -> {args.output} | mode={result.execution_mode} | "
+        f"verified={result.verified_count}/{result.total_strategies} "
+        f"(overall={result.overall_grounding_verified})"
+    )

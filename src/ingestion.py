@@ -1,0 +1,356 @@
+"""M1: Data ingestion, schema validation, and defensive cleaning module."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+import pandas as pd
+
+ENCODINGS_FALLBACK: tuple[str, ...] = ("utf-8", "utf-8-sig", "cp1252", "latin1")
+
+REQUIRED_SALES_COLUMNS: tuple[str, ...] = (
+    "Order ID",
+    "Order Date",
+    "Region",
+    "Category",
+    "Sub-Category",
+    "Sales",
+    "Quantity",
+    "Discount",
+    "Profit",
+)
+
+REQUIRED_TARGET_COLUMNS: tuple[str, ...] = (
+    "Year-Month",
+    "Region",
+    "Category",
+    "Target_Sales",
+)
+
+STRING_SALES_COLUMNS: tuple[str, ...] = (
+    "Order ID",
+    "Region",
+    "Category",
+    "Sub-Category",
+)
+
+NUMERIC_SALES_COLUMNS: tuple[str, ...] = (
+    "Sales",
+    "Quantity",
+    "Discount",
+    "Profit",
+)
+
+
+class MissingRequiredColumnsError(ValueError):
+    """Raised when an input CSV is missing one or more required columns."""
+
+    def __init__(self, missing_columns: list[str], source_label: str = "CSV") -> None:
+        self.missing_columns = list(missing_columns)
+        self.source_label = source_label
+        cols_str = ", ".join(self.missing_columns)
+        super().__init__(
+            f"{source_label} is missing required column(s): {cols_str}"
+        )
+
+
+def load_csv_with_fallback(
+    path: str | Path,
+    encodings: Sequence[str] = ENCODINGS_FALLBACK,
+) -> tuple[pd.DataFrame, str]:
+    """Load a CSV file by trying candidate encodings sequentially."""
+    file_path = Path(path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"CSV file not found: {file_path}")
+
+    last_error: UnicodeDecodeError | None = None
+    for encoding in encodings:
+        try:
+            df = pd.read_csv(file_path, encoding=encoding)
+            return df, encoding
+        except UnicodeDecodeError as exc:
+            last_error = exc
+            continue
+
+    tried = ", ".join(encodings)
+    raise UnicodeDecodeError(
+        last_error.encoding if last_error else "unknown",
+        last_error.object if last_error else b"",
+        last_error.start if last_error else 0,
+        last_error.end if last_error else 0,
+        f"Failed to decode {file_path} using encodings [{tried}].",
+    )
+
+
+def _strip_string_columns(df: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
+    """Trim whitespace in string columns and convert empty strings to pd.NA."""
+    for col in columns:
+        if col in df.columns:
+            cleaned = df[col].astype("string").str.strip()
+            df[col] = cleaned.replace("", pd.NA)
+    return df
+
+
+def _validate_required_columns(
+    df: pd.DataFrame,
+    required_columns: Sequence[str],
+    source_label: str,
+) -> None:
+    """Raise MissingRequiredColumnsError if any required column is absent."""
+    missing = [col for col in required_columns if col not in df.columns]
+    if missing:
+        raise MissingRequiredColumnsError(missing, source_label=source_label)
+
+
+def load_and_validate_sales(
+    sales_path: str | Path,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Load, validate, and defensively clean Superstore sales CSV data."""
+    df, encoding_used = load_csv_with_fallback(sales_path)
+    warnings: list[str] = []
+
+    if encoding_used != "utf-8":
+        warnings.append(
+            f"Sales CSV decoded using fallback encoding '{encoding_used}' instead of 'utf-8'."
+        )
+
+    _validate_required_columns(df, REQUIRED_SALES_COLUMNS, source_label="Sales CSV")
+
+    total_rows = int(len(df))
+    drop_reasons: dict[str, int] = {
+        "invalid_order_date": 0,
+        "missing_values": 0,
+        "non_positive_quantity": 0,
+        "invalid_discount": 0,
+    }
+
+    work = df.copy()
+    work = _strip_string_columns(work, STRING_SALES_COLUMNS)
+
+    # 1. Parse Order Date safely
+    work["Order Date"] = pd.to_datetime(work["Order Date"], errors="coerce")
+    invalid_date_mask = work["Order Date"].isna()
+    invalid_date_count = int(invalid_date_mask.sum())
+    if invalid_date_count > 0:
+        drop_reasons["invalid_order_date"] = invalid_date_count
+        warnings.append(
+            f"Dropped {invalid_date_count} row(s) due to invalid or unparseable 'Order Date'."
+        )
+        work = work.loc[~invalid_date_mask].copy()
+
+    # Parse optional Ship Date without dropping rows
+    if "Ship Date" in work.columns:
+        parsed_ship = pd.to_datetime(work["Ship Date"], errors="coerce")
+        invalid_ship_count = int(parsed_ship.isna().sum())
+        if invalid_ship_count > 0:
+            warnings.append(
+                f"Detected {invalid_ship_count} row(s) with unparseable 'Ship Date' (retained as NaT)."
+            )
+        work["Ship Date"] = parsed_ship
+
+    # 2. Coerce numeric columns safely and treat +/-inf as missing
+    for col in NUMERIC_SALES_COLUMNS:
+        numeric_series = pd.to_numeric(work[col], errors="coerce")
+        work[col] = numeric_series.replace([np.inf, -np.inf], np.nan)
+
+    # 3. Drop rows with missing values in required columns
+    missing_mask = work[list(REQUIRED_SALES_COLUMNS)].isna().any(axis=1)
+    missing_count = int(missing_mask.sum())
+    if missing_count > 0:
+        drop_reasons["missing_values"] = missing_count
+        warnings.append(
+            f"Dropped {missing_count} row(s) containing missing/non-numeric required fields."
+        )
+        work = work.loc[~missing_mask].copy()
+
+    # 4. Drop rows with non-positive quantity (Quantity <= 0)
+    non_pos_qty_mask = work["Quantity"] <= 0
+    non_pos_qty_count = int(non_pos_qty_mask.sum())
+    if non_pos_qty_count > 0:
+        drop_reasons["non_positive_quantity"] = non_pos_qty_count
+        warnings.append(
+            f"Dropped {non_pos_qty_count} row(s) with non-positive 'Quantity' (<= 0)."
+        )
+        work = work.loc[~non_pos_qty_mask].copy()
+
+    # 5. Drop rows with invalid discount (< 0 or > 1)
+    invalid_discount_mask = (work["Discount"] < 0) | (work["Discount"] > 1)
+    invalid_discount_count = int(invalid_discount_mask.sum())
+    if invalid_discount_count > 0:
+        drop_reasons["invalid_discount"] = invalid_discount_count
+        warnings.append(
+            f"Dropped {invalid_discount_count} row(s) with out-of-range 'Discount' (< 0 or > 1)."
+        )
+        work = work.loc[~invalid_discount_mask].copy()
+
+    # 6. Derive standardized analysis fields
+    if len(work) > 0:
+        work["Year-Month"] = work["Order Date"].dt.to_period("M").astype(str)
+        work["Profit_Margin"] = np.where(
+            work["Sales"] > 0,
+            (work["Profit"] / work["Sales"]) * 100.0,
+            np.nan,
+        )
+    else:
+        work["Year-Month"] = pd.Series(dtype="object")
+        work["Profit_Margin"] = pd.Series(dtype="float64")
+
+    clean_df = work.reset_index(drop=True)
+    valid_rows = int(len(clean_df))
+    dropped_rows = int(total_rows - valid_rows)
+
+    report: dict[str, Any] = {
+        "source_file": str(sales_path),
+        "encoding_used": encoding_used,
+        "total_rows": total_rows,
+        "valid_rows": valid_rows,
+        "dropped_rows": dropped_rows,
+        "drop_reasons": drop_reasons,
+        "warnings": warnings,
+    }
+    return clean_df, report
+
+
+def load_and_validate_targets(
+    targets_path: str | Path,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Load, validate, and clean monthly target sales CSV data."""
+    df, encoding_used = load_csv_with_fallback(targets_path)
+    warnings: list[str] = []
+
+    if encoding_used != "utf-8":
+        warnings.append(
+            f"Targets CSV decoded using fallback encoding '{encoding_used}' instead of 'utf-8'."
+        )
+
+    _validate_required_columns(df, REQUIRED_TARGET_COLUMNS, source_label="Targets CSV")
+
+    total_rows = int(len(df))
+    drop_reasons: dict[str, int] = {
+        "missing_values": 0,
+        "negative_target_sales": 0,
+        "duplicate_keys_merged": 0,
+    }
+
+    work = df.copy()
+    work = _strip_string_columns(work, ("Year-Month", "Region", "Category"))
+    work["Target_Sales"] = pd.to_numeric(
+        work["Target_Sales"], errors="coerce"
+    ).replace([np.inf, -np.inf], np.nan)
+
+    missing_mask = work[list(REQUIRED_TARGET_COLUMNS)].isna().any(axis=1)
+    missing_count = int(missing_mask.sum())
+    if missing_count > 0:
+        drop_reasons["missing_values"] = missing_count
+        warnings.append(
+            f"Dropped {missing_count} target row(s) containing missing/non-numeric required fields."
+        )
+        work = work.loc[~missing_mask].copy()
+
+    negative_mask = work["Target_Sales"] < 0
+    negative_count = int(negative_mask.sum())
+    if negative_count > 0:
+        drop_reasons["negative_target_sales"] = negative_count
+        warnings.append(
+            f"Dropped {negative_count} target row(s) with negative 'Target_Sales' (< 0)."
+        )
+        work = work.loc[~negative_mask].copy()
+
+    zero_count = int((work["Target_Sales"] == 0).sum()) if len(work) > 0 else 0
+    if zero_count > 0:
+        warnings.append(
+            f"Detected {zero_count} target row(s) with Target_Sales == 0; achievement rate will be null for those segments."
+        )
+
+    key_cols = ["Year-Month", "Region", "Category"]
+    if len(work) > 0:
+        dup_count = int(work.duplicated(subset=key_cols, keep=False).sum())
+        if dup_count > 0:
+            before_len = len(work)
+            work = work.groupby(key_cols, as_index=False)["Target_Sales"].sum()
+            merged_removed = int(before_len - len(work))
+            drop_reasons["duplicate_keys_merged"] = merged_removed
+            warnings.append(
+                f"Merged {dup_count} duplicate target row(s) by summing Target_Sales across {key_cols}."
+            )
+        work = work.sort_values(key_cols).reset_index(drop=True)
+    else:
+        work = work[list(REQUIRED_TARGET_COLUMNS)].reset_index(drop=True)
+
+    valid_rows = int(len(work))
+    dropped_rows = int(total_rows - valid_rows)
+
+    report: dict[str, Any] = {
+        "source_file": str(targets_path),
+        "encoding_used": encoding_used,
+        "total_rows": total_rows,
+        "valid_rows": valid_rows,
+        "dropped_rows": dropped_rows,
+        "drop_reasons": drop_reasons,
+        "warnings": warnings,
+    }
+    return work, report
+
+
+def ingest_data(
+    sales_path: str | Path = "data/Sample - Superstore.csv",
+    targets_path: str | Path | None = "data/monthly_targets.csv",
+) -> tuple[pd.DataFrame, pd.DataFrame | None, dict[str, Any]]:
+    """Run M1 ingestion for sales data and optional monthly target data."""
+    sales_df, sales_report = load_and_validate_sales(sales_path)
+    targets_df: pd.DataFrame | None = None
+    targets_report: dict[str, Any] | None = None
+
+    combined_warnings = list(sales_report["warnings"])
+
+    if targets_path is not None:
+        targets_df, targets_report = load_and_validate_targets(targets_path)
+        combined_warnings.extend(targets_report["warnings"])
+
+    combined_report: dict[str, Any] = {
+        "total_rows": sales_report["total_rows"],
+        "valid_rows": sales_report["valid_rows"],
+        "dropped_rows": sales_report["dropped_rows"],
+        "warnings": combined_warnings,
+        "sales_report": sales_report,
+        "targets_report": targets_report,
+    }
+    return sales_df, targets_df, combined_report
+
+
+def _build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="M1: Validate and clean Superstore sales and monthly target CSVs."
+    )
+    parser.add_argument(
+        "--sales",
+        default="data/Sample - Superstore.csv",
+        help="Path to the raw sales CSV file.",
+    )
+    parser.add_argument(
+        "--targets",
+        default="data/monthly_targets.csv",
+        help="Path to the monthly targets CSV file (pass empty string to skip).",
+    )
+    return parser
+
+
+if __name__ == "__main__":
+    args = _build_cli_parser().parse_args()
+    targets_arg: str | None = args.targets if args.targets else None
+    if targets_arg is not None and not Path(targets_arg).exists():
+        print(
+            json.dumps(
+                {
+                    "note": f"Targets file not found at '{targets_arg}'; validating sales CSV only."
+                },
+                ensure_ascii=False,
+            )
+        )
+        targets_arg = None
+    _, _, report = ingest_data(sales_path=args.sales, targets_path=targets_arg)
+    print(json.dumps(report, indent=2, ensure_ascii=False))

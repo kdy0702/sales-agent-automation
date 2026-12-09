@@ -1,0 +1,145 @@
+"""Automated tests for unified pipeline (src/pipeline.py), PDF export, and watch_inbox.py."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from src.app import load_pipeline_status
+from src.pipeline import run_full_pipeline
+from src.report_generator import generate_executive_report, generate_pdf_report
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+REAL_SALES_PATH = PROJECT_ROOT / "data" / "Sample - Superstore.csv"
+REAL_TARGETS_PATH = PROJECT_ROOT / "data" / "monthly_targets.csv"
+
+
+def test_run_full_pipeline_generates_pdf_archive_and_status(tmp_path: Path) -> None:
+    out_dir = tmp_path / "outputs"
+    status = run_full_pipeline(
+        sales_csv_path=REAL_SALES_PATH,
+        targets_csv_path=REAL_TARGETS_PATH,
+        offline=True,
+        outputs_dir=out_dir,
+    )
+
+    assert status["status"] == "success"
+    assert status["source_file"] == "Sample - Superstore.csv"
+    assert status["elapsed_sec"] >= 0
+    assert status["grounding_verified"] is True
+
+    pdf_file = out_dir / "executive_sales_report.pdf"
+    assert pdf_file.exists()
+    assert pdf_file.stat().st_size >= 1024
+    assert pdf_file.read_bytes()[:4] == b"%PDF"
+
+    archive_files = list((out_dir / "reports").glob("executive_sales_report_*.pdf"))
+    assert len(archive_files) == 1
+    assert archive_files[0].stat().st_size >= 1024
+
+    status_file = out_dir / "pipeline_status.json"
+    assert status_file.exists()
+    loaded_status = json.loads(status_file.read_text(encoding="utf-8"))
+    assert loaded_status["status"] == "success"
+    assert loaded_status["pdf_path"] == str(pdf_file)
+    assert loaded_status["last_run_at"]
+
+
+def test_generate_pdf_report_creates_valid_pdf(tmp_path: Path) -> None:
+    html_path = tmp_path / "report.html"
+    pdf_path = tmp_path / "report.pdf"
+    generate_executive_report(
+        summary=PROJECT_ROOT / "outputs" / "analysis_summary.json",
+        strategy_plan=PROJECT_ROOT / "outputs" / "strategy_plan.json",
+        output_path=html_path,
+    )
+
+    result_path = generate_pdf_report(html_path=html_path, pdf_path=pdf_path)
+    assert result_path == pdf_path
+    assert pdf_path.exists()
+    assert pdf_path.stat().st_size >= 1024
+    assert pdf_path.read_bytes()[:4] == b"%PDF"
+
+
+def test_watch_inbox_once_processes_valid_and_isolates_invalid_csv(
+    tmp_path: Path,
+) -> None:
+    inbox_dir = tmp_path / "inbox"
+    out_dir = tmp_path / "outputs"
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+
+    valid_csv = inbox_dir / "valid_sales.csv"
+    valid_csv.write_text(
+        "Order ID,Order Date,Region,Category,Sub-Category,Sales,Quantity,Discount,Profit\n"
+        "CA-2024-01,2024-01-10,West,Furniture,Tables,1000.0,2,0.30,-200.0\n"
+        "CA-2024-02,2024-02-10,West,Furniture,Tables,700.0,1,0.35,-180.0\n",
+        encoding="utf-8",
+    )
+
+    bad_csv = inbox_dir / "broken_sales.csv"
+    bad_csv.write_text(
+        "Order ID,Order Date,Region\n"
+        "BAD-1,2024-01-01,East\n",
+        encoding="utf-8",
+    )
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(PROJECT_ROOT / "scripts" / "watch_inbox.py"),
+            "--once",
+            "--inbox",
+            str(inbox_dir),
+            "--targets",
+            "",
+            "--outputs",
+            str(out_dir),
+            "--wait",
+            "0.05",
+            "--offline",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
+    assert not valid_csv.exists()
+    assert not bad_csv.exists()
+
+    processed_files = list((inbox_dir / "processed").glob("*_valid_sales.csv"))
+    assert len(processed_files) == 1
+
+    failed_files = list((inbox_dir / "failed").glob("*_broken_sales.csv"))
+    error_logs = list((inbox_dir / "failed").glob("*_error.txt"))
+    assert len(failed_files) == 1
+    assert len(error_logs) == 1
+    assert "MissingRequiredColumnsError" in error_logs[0].read_text(encoding="utf-8")
+
+    pdf_out = out_dir / "executive_sales_report.pdf"
+    assert pdf_out.exists()
+    assert pdf_out.stat().st_size >= 1024
+
+
+def test_app_load_pipeline_status_helper(tmp_path: Path) -> None:
+    missing_path = tmp_path / "missing_status.json"
+    assert load_pipeline_status(missing_path) is None
+
+    corrupt_path = tmp_path / "corrupt_status.json"
+    corrupt_path.write_text("{not valid json", encoding="utf-8")
+    assert load_pipeline_status(corrupt_path) is None
+
+    valid_path = tmp_path / "pipeline_status.json"
+    payload = {
+        "last_run_at": "2026-12-09T05:00:00+00:00",
+        "source_file": "Sample - Superstore.csv",
+        "elapsed_sec": 1.23,
+        "status": "success",
+    }
+    valid_path.write_text(json.dumps(payload), encoding="utf-8")
+    loaded = load_pipeline_status(valid_path)
+    assert loaded == payload
