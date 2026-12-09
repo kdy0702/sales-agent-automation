@@ -337,6 +337,131 @@ def load_and_validate_targets(
     return work, report
 
 
+def build_dynamic_targets(sales_df: pd.DataFrame) -> pd.DataFrame:
+    """Compute monthly Target_Sales dynamically from sales_df.
+
+    Uses trailing 3-month moving average * 1.08 (initial 3 months: overall monthly avg * 1.05).
+    """
+    if sales_df.empty:
+        return pd.DataFrame(columns=list(REQUIRED_TARGET_COLUMNS))
+
+    work = sales_df.copy()
+    if "Year-Month" not in work.columns:
+        parsed_dates = pd.to_datetime(work["Order Date"], errors="coerce")
+        work["Year-Month"] = parsed_dates.dt.to_period("M").astype(str)
+    else:
+        work["Year-Month"] = work["Year-Month"].astype(str)
+
+    monthly_actuals = work.groupby(
+        ["Year-Month", "Region", "Category"], as_index=False
+    )["Sales"].sum()
+
+    all_months = sorted(work["Year-Month"].astype(str).unique().tolist())
+    all_regions = sorted(work["Region"].astype(str).unique().tolist())
+    all_categories = sorted(work["Category"].astype(str).unique().tolist())
+
+    full_index = pd.MultiIndex.from_product(
+        [all_months, all_regions, all_categories],
+        names=["Year-Month", "Region", "Category"],
+    )
+    grid = (
+        monthly_actuals.set_index(["Year-Month", "Region", "Category"])
+        .reindex(full_index, fill_value=0.0)
+        .reset_index()
+        .sort_values(["Region", "Category", "Year-Month"])
+        .reset_index(drop=True)
+    )
+
+    result_frames: list[pd.DataFrame] = []
+    for _, grp in grid.groupby(["Region", "Category"], sort=False):
+        ordered = grp.sort_values("Year-Month").copy()
+        overall_monthly_avg = float(ordered["Sales"].mean())
+        prev_3m_avg = ordered["Sales"].shift(1).rolling(window=3, min_periods=3).mean()
+        ordered["Target_Sales"] = (
+            prev_3m_avg.mul(1.08).fillna(overall_monthly_avg * 1.05).round(2)
+        )
+        result_frames.append(ordered)
+
+    return (
+        pd.concat(result_frames, ignore_index=True)[list(REQUIRED_TARGET_COLUMNS)]
+        .sort_values(["Year-Month", "Region", "Category"])
+        .reset_index(drop=True)
+    )
+
+
+def ensure_targets_for_sales(
+    sales_df: pd.DataFrame,
+    targets_df: pd.DataFrame | None,
+) -> tuple[pd.DataFrame, bool]:
+    """Ensure every (Year-Month, Region, Category) in sales_df has a Target_Sales row.
+
+    Preserves all existing rows in targets_df (including explicit Target_Sales == 0).
+    Returns (resolved_targets_df, was_auto_generated).
+    """
+    if sales_df.empty:
+        empty = (
+            targets_df.copy()
+            if targets_df is not None
+            else pd.DataFrame(columns=list(REQUIRED_TARGET_COLUMNS))
+        )
+        return empty, False
+
+    work = sales_df.copy()
+    if "Year-Month" not in work.columns:
+        parsed_dates = pd.to_datetime(work["Order Date"], errors="coerce")
+        work["Year-Month"] = parsed_dates.dt.to_period("M").astype(str)
+    else:
+        work["Year-Month"] = work["Year-Month"].astype(str)
+
+    if targets_df is None or targets_df.empty:
+        return build_dynamic_targets(work), True
+
+    t_work = targets_df.copy()
+    for col in ("Year-Month", "Region", "Category"):
+        t_work[col] = t_work[col].astype(str)
+
+    sales_keys = set(
+        zip(
+            work["Year-Month"].astype(str),
+            work["Region"].astype(str),
+            work["Category"].astype(str),
+        )
+    )
+    target_keys = set(
+        zip(t_work["Year-Month"], t_work["Region"], t_work["Category"])
+    )
+
+    if not (sales_keys & target_keys):
+        return build_dynamic_targets(work), True
+
+    missing_keys = sales_keys - target_keys
+    if not missing_keys:
+        return t_work, False
+
+    dynamic_df = build_dynamic_targets(work)
+    missing_mask = [
+        (ym, reg, cat) in missing_keys
+        for ym, reg, cat in zip(
+            dynamic_df["Year-Month"].astype(str),
+            dynamic_df["Region"].astype(str),
+            dynamic_df["Category"].astype(str),
+        )
+    ]
+    missing_rows = dynamic_df.loc[missing_mask, list(REQUIRED_TARGET_COLUMNS)]
+    if missing_rows.empty:
+        return t_work, False
+
+    merged = (
+        pd.concat(
+            [t_work[list(REQUIRED_TARGET_COLUMNS)], missing_rows],
+            ignore_index=True,
+        )
+        .sort_values(["Year-Month", "Region", "Category"])
+        .reset_index(drop=True)
+    )
+    return merged, True
+
+
 def ingest_data(
     sales_path: str | Path = "data/Sample - Superstore.csv",
     targets_path: str | Path | None = "data/monthly_targets.csv",

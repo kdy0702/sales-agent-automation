@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from src.ingestion import ingest_data
+from src.ingestion import ensure_targets_for_sales, ingest_data
 
 TARGET_ACHIEVEMENT_THRESHOLD_PCT: float = 80.0
 PROFIT_MARGIN_THRESHOLD_PCT: float = 5.0
@@ -176,14 +176,19 @@ def analyze_sales(
     sales_df: pd.DataFrame,
     targets_df: pd.DataFrame | None = None,
     validation_report: dict[str, Any] | None = None,
+    auto_generate_targets: bool = True,
 ) -> dict[str, Any]:
     """Run M2 analytics on validated sales and optional targets DataFrames."""
     work = _prepare_sales_frame(sales_df)
+    targets_auto_generated = False
+    if not work.empty and auto_generate_targets:
+        targets_df, targets_auto_generated = ensure_targets_for_sales(work, targets_df)
     has_targets = targets_df is not None and not targets_df.empty
 
     metadata: dict[str, Any] = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "currency": "USD",
+        "targets_auto_generated": targets_auto_generated,
         "thresholds": {
             "target_achievement_min_pct": TARGET_ACHIEVEMENT_THRESHOLD_PCT,
             "margin_erosion_profit_lt": 0.0,

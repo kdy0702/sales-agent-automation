@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -25,6 +26,7 @@ from src.agent import StrategyPlan, generate_strategy_plan, get_api_key
 from src.analytics import analyze_sales
 from src.ingestion import (
     MissingRequiredColumnsError,
+    ensure_targets_for_sales,
     ingest_data,
     load_and_validate_sales,
     load_and_validate_targets,
@@ -63,6 +65,29 @@ def load_pipeline_status(
         return data if isinstance(data, dict) else None
     except (OSError, json.JSONDecodeError, ValueError):
         return None
+
+
+def format_kst_timestamp(iso_ts: str | None) -> str:
+    """Convert an ISO timestamp string to KST (UTC+9) display format."""
+    if not iso_ts:
+        return "기록 없음"
+    try:
+        dt = datetime.fromisoformat(str(iso_ts).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        kst = dt.astimezone(timezone(timedelta(hours=9)))
+        return kst.strftime("%Y-%m-%d %H:%M:%S (KST)")
+    except ValueError:
+        return str(iso_ts)
+
+
+def _decode_policy_bytes(raw_bytes: bytes) -> str:
+    for enc in ("utf-8", "utf-8-sig", "cp949", "latin1"):
+        try:
+            return raw_bytes.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
 
 
 def load_uploaded_csv_safely(
@@ -1016,6 +1041,16 @@ def main() -> None:
             validation_report = default_report
             source_label = resolved_sales.name
 
+        targets_df, targets_auto_generated = ensure_targets_for_sales(
+            sales_df, targets_df
+        )
+        if targets_auto_generated:
+            warns = list(validation_report.get("warnings", []))
+            warns.append(
+                "목표 매출 미존재/불일치 구간에 직전 3개월 이동평균×1.08 기준 목표를 자동 생성했습니다."
+            )
+            validation_report["warnings"] = warns
+
         with st.expander("데이터 검증 리포트 보기", expanded=False):
             st.write(
                 f"- 전체 건수: **{validation_report.get('total_rows', len(sales_df)):,}건**\n"
@@ -1036,9 +1071,9 @@ def main() -> None:
             st.session_state["filter_regions"] = all_regions
             st.session_state["filter_categories"] = all_categories
 
-        f_head, f_btn = st.columns([2, 1])
+        f_head, f_btn = st.columns([1.8, 1.2])
         f_head.subheader("조회 필터")
-        f_btn.button("필터 초기화", on_click=_reset_filters, use_container_width=True)
+        f_btn.button("초기화", on_click=_reset_filters, use_container_width=True)
 
         sel_years = st.multiselect(
             "연도", all_years, default=all_years, key="filter_years"
@@ -1075,6 +1110,24 @@ def main() -> None:
             f"거래 항목 <strong>{len(filtered_sales):,}건</strong></div>",
             unsafe_allow_html=True,
         )
+        with st.expander("사내 정책 문서 추가 (.md / .txt)", expanded=False):
+            uploaded_policies = st.file_uploader(
+                "추가 정책/규정 문서 업로드",
+                type=["md", "txt"],
+                accept_multiple_files=True,
+                key="sidebar_policy_uploader",
+            )
+            if uploaded_policies:
+                st.session_state["extra_policy_docs"] = [
+                    (f.name, _decode_policy_bytes(f.getvalue()))
+                    for f in uploaded_policies
+                ]
+            extra_policy_docs: list[tuple[str, str]] = st.session_state.get(
+                "extra_policy_docs", []
+            )
+            if extra_policy_docs:
+                st.caption(f"추가 반영된 정책 문서: {len(extra_policy_docs)}건")
+
         st.subheader("AI 전략 · 보고서 실행")
         has_api_key = bool(
             get_api_key("NVIDIA_API_KEY")
@@ -1093,18 +1146,30 @@ def main() -> None:
         filtered_sales, filtered_targets, validation_report=validation_report
     )
 
-    data_signature = (source_label, len(sales_df), len(filtered_sales))
+    extra_docs_sig = tuple((name, len(txt)) for name, txt in extra_policy_docs)
+    data_signature = (
+        source_label,
+        len(sales_df),
+        len(filtered_sales),
+        force_offline,
+        extra_docs_sig,
+    )
     dataset_changed = st.session_state.get("active_data_signature") != data_signature
+    force_refresh = bool(st.session_state.pop("force_refresh_strategy", False))
 
     # Initialize or refresh M3 StrategyPlan & M4 HTML/PDF
-    if "strategy_plan" not in st.session_state or dataset_changed:
+    if "strategy_plan" not in st.session_state or dataset_changed or force_refresh:
         st.session_state["active_data_signature"] = data_signature
-        if (
-            DEFAULT_STRATEGY_PATH.exists()
+        can_reuse_cached_offline = (
+            force_offline
+            and not force_refresh
             and not run_strategy_btn
+            and DEFAULT_STRATEGY_PATH.exists()
             and "uploaded_sales_bytes" not in st.session_state
+            and not extra_policy_docs
             and len(filtered_sales) == len(sales_df)
-        ):
+        )
+        if can_reuse_cached_offline:
             try:
                 st.session_state["strategy_plan"] = StrategyPlan.model_validate_json(
                     DEFAULT_STRATEGY_PATH.read_text(encoding="utf-8")
@@ -1114,12 +1179,14 @@ def main() -> None:
                     summary=summary,
                     output_path=DEFAULT_STRATEGY_PATH,
                     offline=force_offline,
+                    extra_policy_docs=extra_policy_docs,
                 )
         else:
             st.session_state["strategy_plan"] = generate_strategy_plan(
                 summary=summary,
                 output_path=DEFAULT_STRATEGY_PATH,
                 offline=force_offline,
+                extra_policy_docs=extra_policy_docs,
             )
 
     if run_strategy_btn:
@@ -1127,12 +1194,18 @@ def main() -> None:
             summary=summary,
             output_path=DEFAULT_STRATEGY_PATH,
             offline=force_offline,
+            extra_policy_docs=extra_policy_docs,
         )
         st.sidebar.success("AI 전략 재분석 및 수치 검증을 완료했습니다.")
 
     strategy_plan: StrategyPlan = st.session_state["strategy_plan"]
 
-    if run_report_btn or "report_html" not in st.session_state or dataset_changed:
+    if (
+        run_report_btn
+        or "report_html" not in st.session_state
+        or dataset_changed
+        or force_refresh
+    ):
         html_content = generate_executive_report(
             summary=summary,
             strategy_plan=strategy_plan,
@@ -1199,16 +1272,14 @@ def main() -> None:
     with st_col:
         if pipeline_status:
             status_state = pipeline_status.get("status", "unknown")
-            last_run = str(pipeline_status.get("last_run_at", "기록 없음"))[:19].replace(
-                "T", " "
-            )
+            last_run_kst = format_kst_timestamp(pipeline_status.get("last_run_at"))
             src_file = pipeline_status.get("source_file", "기본 파일")
             elapsed = pipeline_status.get("elapsed_sec", "-")
             state_ko = "정상 완료" if status_state == "success" else "실행 실패"
             cls_extra = "" if status_state == "success" else " fail"
             st.markdown(
                 f"<div class='status-strip{cls_extra}'>"
-                f"<strong>최근 자동화 실행 시각:</strong> {html.escape(last_run)} (UTC) · "
+                f"<strong>최근 자동화 실행 시각:</strong> {html.escape(last_run_kst)} · "
                 f"<strong>처리 파일명:</strong> {html.escape(str(src_file))} · "
                 f"<strong>소요 시간:</strong> {html.escape(str(elapsed))}초 · "
                 f"<strong>상태:</strong> {state_ko}"
@@ -1223,8 +1294,15 @@ def main() -> None:
             )
     with ref_col:
         if st.button("최신 결과 새로고침", use_container_width=True):
-            for cache_key in ("strategy_plan", "report_html", "report_pdf_bytes"):
+            st.cache_data.clear()
+            for cache_key in (
+                "strategy_plan",
+                "report_html",
+                "report_pdf_bytes",
+                "active_data_signature",
+            ):
                 st.session_state.pop(cache_key, None)
+            st.session_state["force_refresh_strategy"] = True
             st.rerun()
 
     # Main 4 Tabs (100% Korean)
@@ -1434,6 +1512,13 @@ def main() -> None:
             if is_live_ai
             else f"<span class='pill pill-demo'>⚙️ {html.escape(engine_label)}</span>"
         )
+        rag_label_map = {
+            "nvidia_embed_rerank": "2단계 NVIDIA RAG (임베딩 + 리랭킹)",
+            "nvidia_embed": "NVIDIA 임베딩 정책 검색",
+            "keyword_tfidf": "사내 정책 키워드/TF-IDF 검색",
+        }
+        rag_label = rag_label_map.get(strategy_plan.rag_mode, strategy_plan.rag_mode)
+        rag_pill = f"<span class='pill pill-live'>📚 {html.escape(rag_label)}</span>"
         model_info = (
             f" · <strong>모델:</strong> <code>{html.escape(strategy_plan.model_name)}</code>"
             if strategy_plan.model_name
@@ -1442,7 +1527,7 @@ def main() -> None:
         if strategy_plan.overall_grounding_verified:
             st.markdown(
                 f"<div class='status-strip' style='border-left-color:#059669;background:#ECFDF5;'>"
-                f"{engine_pill}"
+                f"{engine_pill}{rag_pill}"
                 f"<span class='pill pill-ok'>수치 근거 검증 완료 ({strategy_plan.verified_count}/{strategy_plan.total_strategies})</span> "
                 f"모든 수치가 파이썬 정밀 집계 결과와 일치합니다.{model_info}"
                 "</div>",
@@ -1451,12 +1536,15 @@ def main() -> None:
         else:
             st.markdown(
                 f"<div class='status-strip' style='border-left-color:#D97706;background:#FFFBEB;'>"
-                f"{engine_pill}"
+                f"{engine_pill}{rag_pill}"
                 f"<span class='pill pill-miss'>수치 근거 확인 ({strategy_plan.verified_count}/{strategy_plan.total_strategies})</span> "
                 f"일부 전략의 수치 근거 재검증이 필요합니다.{model_info}"
                 "</div>",
                 unsafe_allow_html=True,
             )
+
+        if strategy_plan.fallback_reason:
+            st.caption(f"ℹ️ Live AI 폴백 안내: {strategy_plan.fallback_reason}")
 
         st.markdown(
             f"<div class='strategy-cause'><strong>핵심 요약 진단:</strong> "
@@ -1485,6 +1573,10 @@ def main() -> None:
             cause_html = _highlight_numbers_html(localize_segment_text(item.root_cause))
             owner_ko = html.escape(localize_segment_text(item.action_plan.owner))
             impact_summary = html.escape(item.action_plan.expected_impact_summary)
+            policy_badges_html = "".join(
+                f"<span class='pill pill-live' style='margin-top:6px;'>근거 정책: {html.escape(ref)}</span>"
+                for ref in (item.policy_references or [])
+            )
 
             st.markdown(
                 f"""
@@ -1509,6 +1601,7 @@ def main() -> None:
                     (권장 할인 상한 {item.action_plan.recommended_discount_cap_pct:.1f}% · 담당: {owner_ko})<br/>
                     <span style="color:#334155;">{impact_summary}</span>
                   </div>
+                  {f"<div style='margin-top:8px;'>{policy_badges_html}</div>" if policy_badges_html else ""}
                 </div>
                 """,
                 unsafe_allow_html=True,

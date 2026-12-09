@@ -115,6 +115,8 @@ def test_dual_mode_auto_fallback_without_api_keys(
     assert plan.execution_mode == "offline_rule_based"
     assert plan.engine_mode == "오프라인 규칙 엔진 (데모 모드)"
     assert plan.overall_grounding_verified is True
+    assert plan.fallback_reason is None
+    assert all(len(s.policy_references) >= 1 for s in plan.strategies)
 
 
 def test_nvidia_nim_mocked_success_sets_live_engine_mode(
@@ -199,6 +201,8 @@ def test_nvidia_nim_timeout_or_error_falls_back_safely_to_offline(
     assert plan.execution_mode == "offline_rule_based"
     assert plan.engine_mode == "오프라인 규칙 엔진 (데모 모드)"
     assert plan.overall_grounding_verified is True
+    assert plan.fallback_reason is not None and "NVIDIA NIM" in plan.fallback_reason
+    assert all(len(s.policy_references) >= 1 for s in plan.strategies)
 
 
 # 4. verify_grounding passes on valid strategy grounded in analysis_summary.json
@@ -446,3 +450,79 @@ def test_offline_strategy_without_targets_avoids_none_percent(tmp_path: Path) ->
     )
     assert "None%" not in plan.executive_diagnosis
     assert "산출 불가" in plan.executive_diagnosis
+
+
+def test_rag_loads_knowledge_base_and_retrieves_policy_citations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from src.rag import load_policy_chunks, retrieve_relevant_policies
+
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    chunks = load_policy_chunks(
+        extra_docs=[("custom_rule.md", "## 제9조 (긴급 테스트 규정)\n특별 할인 금지 규정")]
+    )
+    doc_names = {c.doc_name for c in chunks}
+    assert {
+        "discount_policy.md",
+        "regional_playbook.md",
+        "past_turnaround_cases.md",
+        "custom_rule.md",
+    }.issubset(doc_names)
+
+    res_discount = retrieve_relevant_policies(
+        "가구 테이블 할인 상한 적자", top_k=2, offline=True
+    )
+    assert len(res_discount) == 2
+    assert any(c.doc_name in ("discount_policy.md", "past_turnaround_cases.md") for c in res_discount)
+
+    res_central = retrieve_relevant_policies(
+        "중부 권역 가구 적자 대응", top_k=2, offline=True
+    )
+    assert any(c.doc_name == "regional_playbook.md" for c in res_central)
+
+    plan = generate_strategy_plan(
+        summary=REAL_SUMMARY_PATH,
+        output_path=tmp_path / "rag_plan.json",
+        offline=True,
+    )
+    assert plan.rag_mode == "keyword_tfidf"
+    assert all(len(item.policy_references) >= 1 for item in plan.strategies)
+
+    html_text = generate_executive_report(
+        summary=REAL_SUMMARY_PATH,
+        strategy_plan=plan,
+        output_path=tmp_path / "rag_report.html",
+    )
+    assert "근거 정책:" in html_text
+
+
+def test_rag_nvidia_two_stage_embed_and_rerank_mocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.rag import _PASSAGE_EMBED_CACHE, retrieve_relevant_policies
+
+    _PASSAGE_EMBED_CACHE.clear()
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-rag")
+
+    def _fake_embed(texts: list[str], input_type: str, api_key: str, timeout: float = 10.0):
+        return [[1.0, 0.0, 0.0] for _ in texts]
+
+    def _fake_rerank(query: str, candidates, api_key: str, timeout: float = 10.0):
+        return [
+            candidates[-1].model_copy(
+                update={"score": 9.5, "retrieval_mode": "nvidia_embed_rerank"}
+            ),
+            candidates[0].model_copy(
+                update={"score": 4.2, "retrieval_mode": "nvidia_embed_rerank"}
+            ),
+        ]
+
+    monkeypatch.setattr("src.rag._embed_nvidia_nim", _fake_embed)
+    monkeypatch.setattr("src.rag._rerank_nvidia_nim", _fake_rerank)
+
+    results = retrieve_relevant_policies(
+        "가구 테이블 할인 상한", top_k=2, offline=False
+    )
+    assert len(results) == 2
+    assert results[0].retrieval_mode == "nvidia_embed_rerank"
+    assert results[0].score == 9.5

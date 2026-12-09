@@ -1,6 +1,10 @@
 {
-  "generated_at": "2026-12-09T06:05:27.469118+00:00",
+  "generated_at": "2026-12-09T07:30:43.063015+00:00",
   "execution_mode": "offline_rule_based",
+  "engine_mode": "오프라인 규칙 엔진 (데모 모드)",
+  "model_name": null,
+  "fallback_reason": null,
+  "rag_mode": "keyword_tfidf",
   "prompt_version": "v3",
   "source_summary_path": "in_memory_dict",
   "overall_grounding_verified": true,
@@ -38,6 +42,10 @@
         "category": "Furniture",
         "sub_category": "Tables"
       },
+      "policy_references": [
+        "discount_policy.md · 제1조 (가구 카테고리 할인 상한)",
+        "past_turnaround_cases.md · 사례 1 (테이블 번들 전환 및 할인 상한 10% 적용)"
+      ],
       "grounding_verified": true,
       "grounding_details": [
         "Verified against M2 record (sub_category) with 4 cited figures."
@@ -73,6 +81,10 @@
         "category": "Furniture",
         "sub_category": "Bookcases"
       },
+      "policy_references": [
+        "discount_policy.md · 제1조 (가구 카테고리 할인 상한)",
+        "past_turnaround_cases.md · 사례 2 (책장 최소 주문 수량 상향 및 저마진 품목 정리)"
+      ],
       "grounding_verified": true,
       "grounding_details": [
         "Verified against M2 record (sub_category) with 4 cited figures."
@@ -108,6 +120,10 @@
         "category": "Office Supplies",
         "sub_category": "Supplies"
       },
+      "policy_references": [
+        "discount_policy.md · 제2조 (사무용품 카테고리 할인 상한)",
+        "discount_policy.md · 제3조 (IT 기기 카테고리 할인 상한)"
+      ],
       "grounding_verified": true,
       "grounding_details": [
         "Verified against M2 record (sub_category) with 4 cited figures."
@@ -143,6 +159,10 @@
         "category": "Technology",
         "sub_category": null
       },
+      "policy_references": [
+        "regional_playbook.md · 제2조 (동부 권역 목표 미달·고할인 방어 전략)",
+        "discount_policy.md · 제3조 (IT 기기 카테고리 할인 상한)"
+      ],
       "grounding_verified": true,
       "grounding_details": [
         "Verified against M2 record (segment_month) with 6 cited figures."
@@ -178,6 +198,10 @@
         "category": "Technology",
         "sub_category": null
       },
+      "policy_references": [
+        "regional_playbook.md · 제4조 (남부 권역 매출 변동성 완화 전략)",
+        "discount_policy.md · 제3조 (IT 기기 카테고리 할인 상한)"
+      ],
       "grounding_verified": true,
       "grounding_details": [
         "Verified against M2 record (segment_month) with 7 cited figures."
@@ -212,6 +236,10 @@
         "category": "Technology",
         "sub_category": null
       },
+      "policy_references": [
+        "regional_playbook.md · 제2조 (동부 권역 목표 미달·고할인 방어 전략)",
+        "discount_policy.md · 제3조 (IT 기기 카테고리 할인 상한)"
+      ],
       "grounding_verified": true,
       "grounding_details": [
         "Verified against M2 record (segment_month) with 5 cited figures."

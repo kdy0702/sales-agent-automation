@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from src.app import load_pipeline_status
-from src.ingestion import resolve_csv_path
+from src.analytics import analyze_sales
+from src.app import format_kst_timestamp, load_pipeline_status
+from src.ingestion import load_and_validate_sales, resolve_csv_path
 from src.pipeline import run_full_pipeline
 from src.report_generator import generate_executive_report, generate_pdf_report
 
@@ -160,3 +161,37 @@ def test_resolve_csv_path_handles_case_mismatch(tmp_path: Path) -> None:
 
     missing = tmp_path / "does_not_exist" / "missing.csv"
     assert resolve_csv_path(missing) == missing
+
+
+def test_auto_generated_targets_when_targets_missing_or_mismatched() -> None:
+    import pandas as pd
+
+    sales_df, _ = load_and_validate_sales(REAL_SALES_PATH)
+    summary_no_targets = analyze_sales(sales_df, targets_df=None)
+    ach_rate = summary_no_targets["overall_kpi"]["overall_achievement_rate_pct"]
+    assert ach_rate is not None and isinstance(ach_rate, float) and ach_rate > 0
+    assert summary_no_targets["metadata"]["targets_auto_generated"] is True
+    assert summary_no_targets["underperforming_segments"]["summary_counts"]["target_miss_count"] > 0
+
+    # Mismatched year-months (e.g. 2099-01) should also trigger auto target generation
+    mismatched_targets = pd.DataFrame(
+        [
+            {
+                "Year-Month": "2099-01",
+                "Region": "West",
+                "Category": "Furniture",
+                "Target_Sales": 5000.0,
+            }
+        ]
+    )
+    summary_mismatched = analyze_sales(sales_df, targets_df=mismatched_targets)
+    assert summary_mismatched["overall_kpi"]["overall_achievement_rate_pct"] is not None
+    assert summary_mismatched["metadata"]["targets_auto_generated"] is True
+
+
+def test_format_kst_timestamp_converts_utc_to_kst() -> None:
+    assert (
+        format_kst_timestamp("2026-12-09T06:05:28.123456+00:00")
+        == "2026-12-09 15:05:28 (KST)"
+    )
+    assert format_kst_timestamp(None) == "기록 없음"

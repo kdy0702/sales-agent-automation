@@ -1,13 +1,13 @@
 {
-  "last_run_at": "2026-12-09T06:05:28.147550+00:00",
+  "last_run_at": "2026-12-09T07:30:43.516910+00:00",
   "source_file": "Sample - Superstore.csv",
   "source_path": "data\\Sample - Superstore.csv",
-  "elapsed_sec": 1.0726,
+  "elapsed_sec": 0.745,
   "stage_elapsed_sec": {
-    "m1_sec": 0.1367,
-    "m2_sec": 0.2568,
-    "m3_sec": 0.0196,
-    "m4_sec": 0.6584
+    "m1_sec": 0.0762,
+    "m2_sec": 0.2131,
+    "m3_sec": 0.0286,
+    "m4_sec": 0.4258
   },
   "status": "success",
   "error": null,
@@ -15,7 +15,7 @@
   "strategy_path": "outputs\\strategy_plan.json",
   "html_path": "outputs\\executive_sales_report.html",
   "pdf_path": "outputs\\executive_sales_report.pdf",
-  "archive_pdf_path": "outputs\\reports\\executive_sales_report_20261209_150528.pdf",
+  "archive_pdf_path": "outputs\\reports\\executive_sales_report_20261209_163043.pdf",
   "alert_counts": {
     "total_alerts": 632,
     "target_miss_count": 270,

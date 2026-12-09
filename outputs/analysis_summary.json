@@ -1,7 +1,8 @@
 {
   "metadata": {
-    "generated_at": "2026-12-09T06:05:27.215767+00:00",
+    "generated_at": "2026-12-09T07:30:42.888053+00:00",
     "currency": "USD",
+    "targets_auto_generated": false,
     "thresholds": {
       "target_achievement_min_pct": 80.0,
       "margin_erosion_profit_lt": 0.0,

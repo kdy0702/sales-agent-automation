@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,17 @@ def _load_strategy_dict(
 
 def _esc(val: Any) -> str:
     return html.escape(str(val)) if val is not None else "산출 불가"
+
+
+def _format_kst(ts_str: Any) -> str:
+    if not ts_str:
+        return "산출 불가"
+    try:
+        dt = datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
+        kst = dt.astimezone(timezone(timedelta(hours=9)))
+        return kst.strftime("%Y-%m-%d %H:%M:%S (KST)")
+    except ValueError:
+        return str(ts_str)
 
 
 def _fmt_money(val: Any) -> str:
@@ -270,6 +282,11 @@ def generate_executive_report(
         )
         raw_issue = st_item.get("issue_type")
         issue_cls = issue_badge_class.get(str(raw_issue), "badge-info")
+        policy_refs = st_item.get("policy_references") or []
+        policy_badges = "".join(
+            f"<span class='badge badge-info' style='margin-top:4px;margin-right:4px;'>근거 정책: {_esc(ref)}</span>"
+            for ref in policy_refs
+        )
         strategy_rows_html.append(
             "<tr>"
             f"<td class='num'><strong>{st_item.get('priority')}순위</strong></td>"
@@ -278,7 +295,8 @@ def generate_executive_report(
             f"<td>{_esc(localize_segment_text(str(st_item.get('root_cause', ''))))}</td>"
             f"<td><ul class='action-list'>{actions_list}</ul>"
             f"<div class='sub-metric'>권장 할인 상한: <strong>{_fmt_pct(ap.get('recommended_discount_cap_pct'))}</strong> · "
-            f"담당: {_esc(localize_segment_text(str(ap.get('owner', ''))))}</div></td>"
+            f"담당: {_esc(localize_segment_text(str(ap.get('owner', ''))))}</div>"
+            f"<div>{policy_badges}</div></td>"
             f"<td class='num'>매출액 +{_fmt_money(ap.get('expected_sales_recovery'))}<br>"
             f"영업이익 +{_fmt_money(ap.get('expected_profit_recovery'))}"
             f"<div class='sub-metric'>{_esc(ap.get('expected_impact_summary'))}</div></td>"
@@ -644,7 +662,7 @@ def generate_executive_report(
 
     <footer class="report-footer">
       <div>AI 영업성과 분석 에이전트 · 수치 근거 검증 기반 임원 보고서</div>
-      <div>생성 시각(협정세계시): {_esc(strategy_data.get('generated_at'))}</div>
+      <div>생성 시각: {_esc(_format_kst(strategy_data.get('generated_at')))}</div>
     </footer>
   </div>
 </body>

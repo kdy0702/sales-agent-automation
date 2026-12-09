@@ -8,7 +8,7 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Sequence
 
 import requests
 from pydantic import BaseModel, Field
@@ -18,6 +18,11 @@ from src.localization import (
     ko_region,
     ko_sub_category,
     matches_identifier_in_text,
+)
+from src.rag import (
+    DEFAULT_KB_DIR,
+    format_policy_citation,
+    retrieve_relevant_policies,
 )
 
 IssueType = Literal["Target Miss", "Margin Erosion", "MoM Drop"]
@@ -32,10 +37,9 @@ NVIDIA_NIM_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
 NVIDIA_DEFAULT_MODEL: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
 NVIDIA_FALLBACK_MODELS: tuple[str, ...] = (
     "nvidia/nemotron-3.5-lightning-30b-a3b",
-    "meta/llama-3.3-70b-instruct",
-    "qwen/qwen2.5-72b-instruct",
+    "meta/llama-3.1-70b-instruct",
 )
-NVIDIA_TIMEOUT_SECONDS: float = 25.0
+NVIDIA_TIMEOUT_SECONDS: float = 12.0
 
 ENGINE_MODE_NVIDIA = "NVIDIA NIM (Live AI)"
 ENGINE_MODE_OFFLINE = "오프라인 규칙 엔진 (데모 모드)"
@@ -128,6 +132,7 @@ class StrategyItem(BaseModel):
     root_cause: str = Field(..., min_length=1)
     action_plan: ActionPlan
     cited_metrics: CitedMetrics
+    policy_references: list[str] = Field(default_factory=list)
     grounding_verified: bool = False
     grounding_details: list[str] = Field(default_factory=list)
 
@@ -139,6 +144,8 @@ class StrategyPlan(BaseModel):
     execution_mode: ExecutionMode
     engine_mode: str = ENGINE_MODE_OFFLINE
     model_name: Optional[str] = None
+    fallback_reason: Optional[str] = None
+    rag_mode: str = "keyword_tfidf"
     prompt_version: str = "v3"
     source_summary_path: str
     overall_grounding_verified: bool
@@ -380,7 +387,10 @@ def verify_grounding(
     )
 
 
-def build_v3_prompt(summary: dict[str, Any]) -> str:
+def build_v3_prompt(
+    summary: dict[str, Any],
+    policy_context: str = "",
+) -> str:
     """Construct the v3 Zero-Hallucination strategy generation prompt."""
     under = summary.get("underperforming_segments", {})
     payload = {
@@ -401,15 +411,21 @@ def build_v3_prompt(summary: dict[str, Any]) -> str:
         )[:3],
     }
     schema_hint = json.dumps(StrategyPlan.model_json_schema(), ensure_ascii=False)
+    policy_block = (
+        f"\n참고 사내 영업 정책 및 턴어라운드 사례 (반드시 한국어 실행 과제에 반영):\n{policy_context}\n"
+        if policy_context
+        else ""
+    )
     return (
         "당신은 B2B/리테일 영업 성과 진단 수석 컨설턴트입니다.\n"
-        "아래 M2 Python 계산 JSON만 근거로 사용하여 4요소 영업 전략을 JSON으로 생성하세요.\n"
+        "아래 M2 Python 계산 JSON과 사내 정책 문서를 근거로 4요소 영업 전략을 순수 JSON으로 생성하세요.\n"
         "규칙:\n"
         "1. 수치 환각 절대 금지: root_cause와 cited_metrics에는 입력 JSON에 실재하는 정확한 수치만 인용하세요.\n"
-        "2. target_segment에는 매칭된 구간명(Region, Category, Sub-Category, Year-Month)을 반드시 포함하세요.\n"
+        "2. target_segment에는 매칭된 구간명(예: '가구 > 테이블', '2015-01 | 동부 > IT 기기')을 반드시 포함하세요.\n"
         "3. issue_type은 'Target Miss', 'Margin Erosion', 'MoM Drop' 중 하나만 사용하세요.\n"
-        "4. action_plan에는 구체 실행 액션 목록(actions), recommended_discount_cap_pct, owner, "
+        "4. action_plan에는 구체 실행 액션 목록(actions), recommended_discount_cap_pct(0~50), owner, "
         "expected_sales_recovery, expected_profit_recovery, expected_impact_summary를 반드시 포함하세요.\n"
+        f"{policy_block}"
         f"5. 출력은 반드시 다음 Pydantic JSON 스키마를 준수하는 순수 JSON 객체여야 합니다:\n{schema_hint}\n\n"
         f"입력 M2 분석 JSON:\n{json.dumps(payload, ensure_ascii=False)}"
     )
@@ -450,7 +466,7 @@ def _call_nvidia_nim_api(
         if cand and cand not in candidates:
             candidates.append(cand)
 
-    last_error: Exception | None = None
+    errors: list[str] = []
     for model_id in candidates:
         try:
             completion = client.chat.completions.create(
@@ -473,12 +489,11 @@ def _call_nvidia_nim_api(
             content = completion.choices[0].message.content or ""
             return _extract_json_object(content), model_id
         except Exception as exc:
-            last_error = exc
+            err_brief = f"{type(exc).__name__}: {str(exc)[:120]}"
+            errors.append(f"{model_id} ({err_brief})")
             continue
 
-    raise RuntimeError(
-        f"All NVIDIA NIM models failed ({candidates}): {last_error}"
-    )
+    raise RuntimeError(" ; ".join(errors))
 
 
 def _call_anthropic_api(prompt: str, api_key: str) -> dict[str, Any]:
@@ -839,80 +854,159 @@ def _generate_offline_strategies(
     )
 
 
+def _normalize_llm_plan_payload(
+    raw_json: dict[str, Any],
+    execution_mode: ExecutionMode,
+    engine_mode: str,
+    source_label: str,
+    model_name: str | None = None,
+) -> dict[str, Any]:
+    """Ensure required top-level metadata fields exist before Pydantic validation."""
+    raw_strategies = raw_json.get("strategies") or []
+    raw_json["execution_mode"] = execution_mode
+    raw_json["engine_mode"] = engine_mode
+    raw_json["model_name"] = model_name
+    raw_json["prompt_version"] = "v3"
+    raw_json["source_summary_path"] = source_label
+    raw_json.setdefault("generated_at", datetime.now(timezone.utc).isoformat())
+    raw_json["overall_grounding_verified"] = False
+    raw_json["verified_count"] = 0
+    raw_json["total_strategies"] = len(raw_strategies)
+    return raw_json
+
+
+def _attach_policy_citations(
+    plan: StrategyPlan,
+    kb_dir: str | Path,
+    extra_policy_docs: Sequence[tuple[str, str]] | None,
+    offline: bool,
+) -> StrategyPlan:
+    """Attach top-2 grounded policy references to each StrategyItem via RAG."""
+    updated_items: list[StrategyItem] = []
+    rag_mode = "keyword_tfidf"
+
+    for item in plan.strategies:
+        issue_ko = (
+            "할인 수익성 악화 적자 상한"
+            if item.issue_type == "Margin Erosion"
+            else ("목표 미달 달성률" if item.issue_type == "Target Miss" else "전월 대비 급락 변동성")
+        )
+        query = f"{item.target_segment} {issue_ko} {item.root_cause}"
+        chunks = retrieve_relevant_policies(
+            query=query,
+            kb_dir=kb_dir,
+            extra_docs=extra_policy_docs,
+            top_k=2,
+            offline=offline,
+        )
+        if chunks:
+            rag_mode = chunks[0].retrieval_mode
+        citations = [format_policy_citation(c) for c in chunks]
+        updated_items.append(
+            item.model_copy(update={"policy_references": citations})
+        )
+
+    return plan.model_copy(update={"strategies": updated_items, "rag_mode": rag_mode})
+
+
 def generate_strategy_plan(
     summary: dict[str, Any] | str | Path = "outputs/analysis_summary.json",
     output_path: str | Path | None = "outputs/strategy_plan.json",
     offline: bool = False,
+    extra_policy_docs: Sequence[tuple[str, str]] | None = None,
+    kb_dir: str | Path = DEFAULT_KB_DIR,
 ) -> StrategyPlan:
-    """Generate and grounding-verify M3 sales strategy plan (NVIDIA NIM / LLM / offline fallback)."""
+    """Generate and grounding-verify M3 sales strategy plan (NVIDIA NIM + RAG / offline)."""
     summary_dict, source_label = _load_summary_dict(summary)
     plan: StrategyPlan | None = None
+    fallback_reasons: list[str] = []
 
     if not offline:
         nvidia_key = get_api_key("NVIDIA_API_KEY")
         anthropic_key = get_api_key("ANTHROPIC_API_KEY")
         gemini_key = get_api_key("GEMINI_API_KEY")
-        prompt = build_v3_prompt(summary_dict)
+
+        overall_chunks = retrieve_relevant_policies(
+            query="할인 상한 적자 가구 테이블 중부 동부 남부 목표 미달 턴어라운드",
+            kb_dir=kb_dir,
+            extra_docs=extra_policy_docs,
+            top_k=4,
+            offline=False,
+        )
+        policy_context = "\n".join(
+            f"- [{format_policy_citation(c)}] {c.text}" for c in overall_chunks
+        )
+        prompt = build_v3_prompt(summary_dict, policy_context=policy_context)
 
         if nvidia_key:
             try:
                 raw_json, used_model = _call_nvidia_nim_api(prompt, nvidia_key)
-                raw_json["execution_mode"] = "online_nvidia_nim"
-                raw_json["engine_mode"] = ENGINE_MODE_NVIDIA
-                raw_json["model_name"] = used_model
-                raw_json["prompt_version"] = "v3"
-                raw_json["source_summary_path"] = source_label
-                raw_json.setdefault(
-                    "generated_at", datetime.now(timezone.utc).isoformat()
+                normalized = _normalize_llm_plan_payload(
+                    raw_json,
+                    execution_mode="online_nvidia_nim",
+                    engine_mode=ENGINE_MODE_NVIDIA,
+                    source_label=source_label,
+                    model_name=used_model,
                 )
-                plan = StrategyPlan.model_validate(raw_json)
-            except Exception:
+                plan = StrategyPlan.model_validate(normalized)
+            except Exception as exc:
+                fallback_reasons.append(f"NVIDIA NIM 호출 실패: {str(exc)[:180]}")
                 plan = None
 
         if plan is None and anthropic_key:
             try:
                 raw_json = _call_anthropic_api(prompt, anthropic_key)
-                raw_json["execution_mode"] = "online_anthropic"
-                raw_json["engine_mode"] = ENGINE_MODE_ANTHROPIC
-                raw_json["prompt_version"] = "v3"
-                raw_json["source_summary_path"] = source_label
-                raw_json.setdefault(
-                    "generated_at", datetime.now(timezone.utc).isoformat()
+                normalized = _normalize_llm_plan_payload(
+                    raw_json,
+                    execution_mode="online_anthropic",
+                    engine_mode=ENGINE_MODE_ANTHROPIC,
+                    source_label=source_label,
                 )
-                plan = StrategyPlan.model_validate(raw_json)
-            except Exception:
+                plan = StrategyPlan.model_validate(normalized)
+            except Exception as exc:
+                fallback_reasons.append(f"Anthropic 호출 실패: {str(exc)[:120]}")
                 plan = None
 
         if plan is None and gemini_key:
             try:
                 raw_json = _call_gemini_api(prompt, gemini_key)
-                raw_json["execution_mode"] = "online_gemini"
-                raw_json["engine_mode"] = ENGINE_MODE_GEMINI
-                raw_json["prompt_version"] = "v3"
-                raw_json["source_summary_path"] = source_label
-                raw_json.setdefault(
-                    "generated_at", datetime.now(timezone.utc).isoformat()
+                normalized = _normalize_llm_plan_payload(
+                    raw_json,
+                    execution_mode="online_gemini",
+                    engine_mode=ENGINE_MODE_GEMINI,
+                    source_label=source_label,
                 )
-                plan = StrategyPlan.model_validate(raw_json)
-            except Exception:
+                plan = StrategyPlan.model_validate(normalized)
+            except Exception as exc:
+                fallback_reasons.append(f"Gemini 호출 실패: {str(exc)[:120]}")
                 plan = None
 
     if plan is None:
         plan = _generate_offline_strategies(
             summary_dict, source_summary_path=source_label
         )
+        if fallback_reasons:
+            plan = plan.model_copy(
+                update={"fallback_reason": " | ".join(fallback_reasons)}
+            )
 
     verified_plan = verify_grounding(plan, summary_dict)
+    final_plan = _attach_policy_citations(
+        verified_plan,
+        kb_dir=kb_dir,
+        extra_policy_docs=extra_policy_docs,
+        offline=offline,
+    )
 
     if output_path is not None:
         out_file = Path(output_path)
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(
-            verified_plan.model_dump_json(indent=2),
+            final_plan.model_dump_json(indent=2),
             encoding="utf-8",
         )
 
-    return verified_plan
+    return final_plan
 
 
 def _build_cli_parser() -> argparse.ArgumentParser:

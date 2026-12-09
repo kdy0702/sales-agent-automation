@@ -1,0 +1,341 @@
+"""M3-RAG: 2-stage NVIDIA NIM (Embed + Rerank) policy retrieval with TF-IDF fallback."""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any, Sequence
+
+import requests
+from pydantic import BaseModel
+
+NVIDIA_NIM_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
+NVIDIA_EMBED_MODEL: str = "nvidia/nemotron-3.5-embed-1b"
+NVIDIA_RERANK_URL: str = (
+    "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-rerank-1b/reranking"
+)
+DEFAULT_KB_DIR: Path = Path(__file__).resolve().parent.parent / "knowledge_base"
+
+# In-memory cache keyed by (doc_name, section_title, text) -> embedding vector
+_PASSAGE_EMBED_CACHE: dict[tuple[str, str, str], list[float]] = {}
+
+_SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("furniture", "가구"),
+    ("office supplies", "office", "사무용품", "사무"),
+    ("technology", "it", "it 기기", "기기", "테크"),
+    ("tables", "table", "테이블"),
+    ("bookcases", "bookcase", "책장"),
+    ("supplies", "소모품", "사무 소모품"),
+    ("machines", "machine", "사무기기"),
+    ("chairs", "chair", "의자"),
+    ("west", "서부"),
+    ("east", "동부"),
+    ("central", "중부"),
+    ("south", "남부"),
+    ("margin erosion", "discount", "할인", "수익성", "적자", "허수", "상한"),
+    ("target miss", "목표", "미달", "달성률"),
+    ("mom drop", "급락", "변동성", "전월"),
+)
+
+
+class PolicyChunk(BaseModel):
+    """Structured policy section chunk retrieved for strategy grounding."""
+
+    doc_name: str
+    section_title: str
+    text: str
+    score: float = 0.0
+    retrieval_mode: str = "keyword_tfidf"
+
+
+def _get_nvidia_api_key() -> str:
+    val = os.getenv("NVIDIA_API_KEY", "").strip()
+    if val:
+        return val
+    try:
+        import streamlit as st
+
+        secret_val = st.secrets.get("NVIDIA_API_KEY")
+        if secret_val:
+            return str(secret_val).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _split_markdown_into_chunks(doc_name: str, content: str) -> list[PolicyChunk]:
+    """Split a policy markdown/text document by ## / ### headings."""
+    chunks: list[PolicyChunk] = []
+    current_title = "개요"
+    buf: list[str] = []
+
+    def _flush() -> None:
+        body = "\n".join(buf).strip()
+        if body:
+            chunks.append(
+                PolicyChunk(
+                    doc_name=doc_name,
+                    section_title=current_title,
+                    text=f"{current_title}\n{body}",
+                )
+            )
+
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if line.startswith("## ") or line.startswith("### "):
+            _flush()
+            current_title = line.lstrip("#").strip()
+            buf = []
+        elif line.startswith("# "):
+            # Top-level document title: skip creating empty chunk if nothing buffered
+            if buf:
+                _flush()
+                buf = []
+        else:
+            buf.append(raw_line)
+    _flush()
+
+    if not chunks and content.strip():
+        chunks.append(
+            PolicyChunk(
+                doc_name=doc_name,
+                section_title="전체 규정",
+                text=content.strip(),
+            )
+        )
+    return chunks
+
+
+def load_policy_chunks(
+    kb_dir: str | Path = DEFAULT_KB_DIR,
+    extra_docs: Sequence[tuple[str, str]] | None = None,
+) -> list[PolicyChunk]:
+    """Load policy sections from knowledge_base/*.md|.txt and any uploaded docs."""
+    chunks: list[PolicyChunk] = []
+    base = Path(kb_dir)
+    if base.exists() and base.is_dir():
+        for file_path in sorted(base.iterdir(), key=lambda p: p.name.lower()):
+            if file_path.is_file() and file_path.suffix.lower() in (".md", ".txt"):
+                try:
+                    content = file_path.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    content = file_path.read_text(encoding="cp949", errors="replace")
+                chunks.extend(_split_markdown_into_chunks(file_path.name, content))
+
+    if extra_docs:
+        for doc_name, content in extra_docs:
+            if content and content.strip():
+                chunks.extend(_split_markdown_into_chunks(doc_name, content))
+
+    return chunks
+
+
+def _tokenize_with_synonyms(text: str) -> list[str]:
+    """Tokenize Korean/English text and expand domain synonym terms."""
+    lowered = text.lower()
+    base_tokens = re.findall(r"[가-힣a-z0-9]+", lowered)
+    tokens = list(base_tokens)
+    for group in _SYNONYM_GROUPS:
+        if any(term in lowered for term in group):
+            for term in group:
+                tokens.extend(re.findall(r"[가-힣a-z0-9]+", term))
+    return tokens
+
+
+def _retrieve_tfidf_fallback(
+    query: str,
+    chunks: list[PolicyChunk],
+    top_k: int = 2,
+) -> list[PolicyChunk]:
+    """Pure-Python TF-IDF + keyword cosine retriever fallback."""
+    if not chunks:
+        return []
+
+    q_tokens = _tokenize_with_synonyms(query)
+    if not q_tokens:
+        return [c.model_copy(update={"retrieval_mode": "keyword_tfidf"}) for c in chunks[:top_k]]
+
+    doc_tokens_list = [_tokenize_with_synonyms(f"{c.doc_name} {c.text}") for c in chunks]
+    num_docs = len(doc_tokens_list)
+    df: Counter[str] = Counter()
+    for d_tokens in doc_tokens_list:
+        for tok in set(d_tokens):
+            df[tok] += 1
+
+    def _tfidf_vec(tokens: list[str]) -> dict[str, float]:
+        tf = Counter(tokens)
+        total = max(1, len(tokens))
+        vec: dict[str, float] = {}
+        for tok, count in tf.items():
+            idf = math.log((1.0 + num_docs) / (1.0 + df.get(tok, 0))) + 1.0
+            vec[tok] = (count / total) * idf
+        return vec
+
+    q_vec = _tfidf_vec(q_tokens)
+    q_norm = math.sqrt(sum(v * v for v in q_vec.values())) or 1.0
+
+    scored: list[PolicyChunk] = []
+    for chunk, d_tokens in zip(chunks, doc_tokens_list):
+        d_vec = _tfidf_vec(d_tokens)
+        d_norm = math.sqrt(sum(v * v for v in d_vec.values())) or 1.0
+        dot = sum(q_vec[t] * d_vec.get(t, 0.0) for t in q_vec)
+        sim = dot / (q_norm * d_norm)
+        # Small boost for exact section title keyword hits
+        title_lower = chunk.section_title.lower()
+        title_bonus = sum(0.05 for t in set(q_tokens) if len(t) >= 2 and t in title_lower)
+        scored.append(
+            chunk.model_copy(
+                update={
+                    "score": round(sim + title_bonus, 4),
+                    "retrieval_mode": "keyword_tfidf",
+                }
+            )
+        )
+
+    scored.sort(key=lambda c: c.score, reverse=True)
+    return scored[:top_k]
+
+
+def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a)) or 1.0
+    nb = math.sqrt(sum(y * y for y in b)) or 1.0
+    return dot / (na * nb)
+
+
+def _embed_nvidia_nim(
+    texts: list[str],
+    input_type: str,
+    api_key: str,
+    timeout: float = 10.0,
+) -> list[list[float]]:
+    """Call NVIDIA NIM embedding endpoint (nvidia/nemotron-3.5-embed-1b)."""
+    from openai import OpenAI
+
+    client = OpenAI(
+        base_url=NVIDIA_NIM_BASE_URL,
+        api_key=api_key,
+        timeout=timeout,
+        max_retries=0,
+    )
+    response = client.embeddings.create(
+        model=NVIDIA_EMBED_MODEL,
+        input=texts,
+        encoding_format="float",
+        extra_body={"input_type": input_type, "truncate": "END"},
+    )
+    ordered = sorted(response.data, key=lambda item: item.index)
+    return [list(item.embedding) for item in ordered]
+
+
+def _rerank_nvidia_nim(
+    query: str,
+    candidates: list[PolicyChunk],
+    api_key: str,
+    timeout: float = 10.0,
+) -> list[PolicyChunk]:
+    """Call NVIDIA NIM 2nd-stage reranking endpoint."""
+    resp = requests.post(
+        NVIDIA_RERANK_URL,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": "nvidia/nemotron-3.5-rerank-1b",
+            "query": {"text": query},
+            "passages": [{"text": c.text} for c in candidates],
+        },
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    rankings = data.get("rankings", [])
+    if not rankings:
+        raise ValueError("Empty rankings returned from NVIDIA rerank API.")
+
+    reranked: list[PolicyChunk] = []
+    for entry in sorted(rankings, key=lambda r: float(r.get("logit", 0.0)), reverse=True):
+        idx = int(entry["index"])
+        if 0 <= idx < len(candidates):
+            reranked.append(
+                candidates[idx].model_copy(
+                    update={
+                        "score": round(float(entry.get("logit", 0.0)), 4),
+                        "retrieval_mode": "nvidia_embed_rerank",
+                    }
+                )
+            )
+    return reranked or candidates
+
+
+def retrieve_relevant_policies(
+    query: str,
+    kb_dir: str | Path = DEFAULT_KB_DIR,
+    extra_docs: Sequence[tuple[str, str]] | None = None,
+    top_k: int = 2,
+    offline: bool = False,
+) -> list[PolicyChunk]:
+    """Retrieve top-k policy chunks via 2-stage NVIDIA RAG or TF-IDF fallback."""
+    chunks = load_policy_chunks(kb_dir=kb_dir, extra_docs=extra_docs)
+    if not chunks:
+        return []
+
+    api_key = _get_nvidia_api_key()
+    if not offline and api_key:
+        try:
+            # Stage 1: Passage & Query Embeddings
+            missing_indices: list[int] = []
+            missing_texts: list[str] = []
+            for idx, chunk in enumerate(chunks):
+                cache_key = (chunk.doc_name, chunk.section_title, chunk.text)
+                if cache_key not in _PASSAGE_EMBED_CACHE:
+                    missing_indices.append(idx)
+                    missing_texts.append(chunk.text)
+
+            if missing_texts:
+                new_vecs = _embed_nvidia_nim(
+                    missing_texts, input_type="passage", api_key=api_key
+                )
+                for idx, vec in zip(missing_indices, new_vecs):
+                    c = chunks[idx]
+                    _PASSAGE_EMBED_CACHE[(c.doc_name, c.section_title, c.text)] = vec
+
+            query_vec = _embed_nvidia_nim(
+                [query], input_type="query", api_key=api_key
+            )[0]
+
+            embed_scored: list[PolicyChunk] = []
+            for chunk in chunks:
+                cache_key = (chunk.doc_name, chunk.section_title, chunk.text)
+                p_vec = _PASSAGE_EMBED_CACHE[cache_key]
+                sim = _cosine_similarity(query_vec, p_vec)
+                embed_scored.append(
+                    chunk.model_copy(
+                        update={"score": round(sim, 4), "retrieval_mode": "nvidia_embed"}
+                    )
+                )
+            embed_scored.sort(key=lambda c: c.score, reverse=True)
+            stage1_candidates = embed_scored[: max(top_k * 3, 5)]
+
+            # Stage 2: NVIDIA NIM Reranker
+            try:
+                reranked = _rerank_nvidia_nim(
+                    query=query, candidates=stage1_candidates, api_key=api_key
+                )
+                return reranked[:top_k]
+            except Exception:
+                return stage1_candidates[:top_k]
+        except Exception:
+            pass
+
+    return _retrieve_tfidf_fallback(query=query, chunks=chunks, top_k=top_k)
+
+
+def format_policy_citation(chunk: PolicyChunk) -> str:
+    """Format a PolicyChunk into '[파일명 · 조항]' citation string."""
+    return f"{chunk.doc_name} · {chunk.section_title}"
