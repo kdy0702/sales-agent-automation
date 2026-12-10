@@ -401,9 +401,9 @@ def generate_executive_report(
             f"<div class='sub-metric'>권장 할인 상한: <strong>{_fmt_pct(ap.get('recommended_discount_cap_pct'))}</strong> · "
             f"담당: {_esc(localize_segment_text(str(ap.get('owner', ''))))}</div>"
             f"{policy_block_html}</td>"
-            f"<td class='num'>매출액 +{_fmt_money(ap.get('expected_sales_recovery'))}<br>"
+            f"<td class='impact-cell'>매출액 +{_fmt_money(ap.get('expected_sales_recovery'))}<br>"
             f"영업이익 +{_fmt_money(ap.get('expected_profit_recovery'))}"
-            f"<div class='sub-metric'>{_esc(ap.get('expected_impact_summary'))}</div></td>"
+            f"<div class='sub-metric'>{_esc(localize_segment_text(str(ap.get('expected_impact_summary') or '')))}</div></td>"
             f"<td>{g_badge}</td>"
             "</tr>"
         )
@@ -467,21 +467,22 @@ def generate_executive_report(
     * {{ box-sizing: border-box; }}
     body {{
       margin: 0;
-      padding: 28px;
+      padding: 14px;
       font-family: "Pretendard", "Malgun Gothic", "Segoe UI", Arial, sans-serif;
       color: #0f172a;
       background: var(--bg);
       line-height: 1.5;
-      font-size: 13px;
+      font-size: 12.5px;
     }}
     .container {{
-      max-width: 1120px;
+      max-width: 100%;
       margin: 0 auto;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 32px 36px;
+      padding: 22px 24px;
       box-shadow: 0 4px 20px rgba(15, 39, 68, 0.06);
+      overflow-x: hidden;
     }}
     header.report-header {{
       display: flex;
@@ -571,26 +572,36 @@ def generate_executive_report(
     }}
     table {{
       width: 100%;
+      table-layout: fixed;
       border-collapse: collapse;
-      font-size: 12px;
+      font-size: 11.5px;
       margin-top: 6px;
     }}
     th, td {{
       border: 1px solid var(--border);
-      padding: 8px 10px;
+      padding: 7px 8px;
       text-align: left;
       vertical-align: top;
+      overflow-wrap: anywhere;
+      word-break: keep-all;
     }}
     th {{
       background: var(--navy);
       color: #ffffff;
       font-weight: 600;
-      font-size: 11.5px;
+      font-size: 11px;
     }}
     td.num, th.num {{
       text-align: right;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+    }}
+    td.impact-cell {{
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: keep-all;
     }}
     tbody tr:nth-child(even) {{
       background: #f8fafc;
@@ -602,18 +613,24 @@ def generate_executive_report(
       background: var(--success-bg) !important;
     }}
     .sub-metric {{
-      font-size: 11px;
+      font-size: 10.5px;
       color: var(--muted);
       margin-top: 3px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: keep-all;
     }}
     .text-danger {{ color: var(--danger); }}
     .badge {{
       display: inline-block;
       padding: 2px 7px;
-      border-radius: 999px;
-      font-size: 10.5px;
+      border-radius: 10px;
+      font-size: 10px;
       font-weight: 600;
-      white-space: nowrap;
+      white-space: normal;
+      max-width: 100%;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
     }}
     .badge-success {{ background: var(--success-bg); color: var(--success); border: 1px solid #a7f3d0; }}
     .badge-danger {{ background: var(--danger-bg); color: var(--danger); border: 1px solid #fecaca; }}
@@ -725,6 +742,11 @@ def generate_executive_report(
       <h2 class="section-title">2. 월별 매출액 대비 목표 매출 추이 및 영업이익률 요약 (최근 {len(recent_months)}개월)</h2>
       {monthly_svg_html}
       <table>
+        <colgroup>
+          <col style="width:9%"/><col style="width:15%"/><col style="width:12%"/>
+          <col style="width:10%"/><col style="width:11%"/><col style="width:10%"/>
+          <col style="width:10%"/><col style="width:10%"/><col style="width:13%"/>
+        </colgroup>
         <thead>
           <tr>
             <th>연월</th>
@@ -759,6 +781,11 @@ def generate_executive_report(
         </ul>
       </div>
       <table>
+        <colgroup>
+          <col style="width:5%"/><col style="width:19%"/><col style="width:11%"/>
+          <col style="width:11%"/><col style="width:10%"/><col style="width:11%"/>
+          <col style="width:9%"/><col style="width:10%"/><col style="width:14%"/>
+        </colgroup>
         <thead>
           <tr>
             <th class="num">순위</th>
@@ -781,6 +808,10 @@ def generate_executive_report(
     <section id="action-plan">
       <h2 class="section-title">5. 차월 영업 실행 과제</h2>
       <table>
+        <colgroup>
+          <col style="width:6%"/><col style="width:14%"/><col style="width:24%"/>
+          <col style="width:31%"/><col style="width:17%"/><col style="width:8%"/>
+        </colgroup>
         <thead>
           <tr>
             <th class="num">우선순위</th>
@@ -1288,8 +1319,15 @@ def _render_html_to_pdf_reportlab(
                             for c in padded
                         ]
                     )
-                col_w = avail_width / col_count
-                tbl = Table(table_data, colWidths=[col_w] * col_count, repeatRows=1)
+                if col_count == 6:
+                    weights = [0.06, 0.14, 0.24, 0.31, 0.17, 0.08]
+                    col_widths = [avail_width * w for w in weights]
+                elif col_count == 9:
+                    weights = [0.08, 0.16, 0.12, 0.10, 0.11, 0.10, 0.10, 0.10, 0.13]
+                    col_widths = [avail_width * w for w in weights]
+                else:
+                    col_widths = [avail_width / col_count] * col_count
+                tbl = Table(table_data, colWidths=col_widths, repeatRows=1)
                 tbl.setStyle(
                     TableStyle(
                         [

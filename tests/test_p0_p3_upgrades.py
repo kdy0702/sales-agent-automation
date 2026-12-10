@@ -234,3 +234,25 @@ def test_closing_month_report_svg_and_vector_pdf(tmp_path: Path) -> None:
     assert out_pdf.exists()
     assert out_pdf.stat().st_size > 2048
     assert out_pdf.read_bytes()[:4] == b"%PDF"
+
+
+def test_report_layout_prevents_horizontal_overflow_and_cleans_tokens(
+    tmp_path: Path,
+) -> None:
+    from src.localization import localize_segment_text
+
+    cleaned = localize_segment_text(
+        "중부(Central) avg_discount_pct 26.13% MoM_drop 의자(Chairs)"
+    )
+    assert cleaned == "중부 평균 할인율 26.13% 전월 대비 급락 의자"
+
+    summary = _load_real_summary()
+    plan = generate_strategy_plan(summary=summary, output_path=None, offline=True)
+    html_text = generate_executive_report(
+        summary=summary,
+        strategy_plan=plan,
+        output_path=tmp_path / "layout_report.html",
+    )
+    assert "table-layout: fixed;" in html_text
+    assert "<colgroup>" in html_text
+    assert "td.impact-cell" in html_text

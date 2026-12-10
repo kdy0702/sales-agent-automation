@@ -151,11 +151,27 @@ def matches_identifier_in_text(raw_value: str, text: str) -> bool:
     return False
 
 
+_RAW_METRIC_KO: dict[str, str] = {
+    "weighted_avg_discount_pct": "매출가중 평균 할인율",
+    "avg_discount_pct": "평균 할인율",
+    "profit_margin_pct": "영업이익률",
+    "achievement_rate_pct": "목표 달성률",
+    "mom_growth_pct": "전월 대비 증감률",
+    "mom_drop": "전월 대비 급락",
+    "target_miss": "목표 미달",
+    "margin_erosion": "할인 수익성 악화",
+}
+
+
 def localize_segment_text(text: str) -> str:
-    """Replace any remaining raw English Region/Category/Sub-Category tokens with Korean."""
+    """Replace any remaining raw English Region/Category/Sub-Category or metric tokens with Korean."""
     result = text
+    for raw_key, kor in sorted(_RAW_METRIC_KO.items(), key=lambda kv: -len(kv[0])):
+        result = re.sub(rf"\b{re.escape(raw_key)}\b", kor, result, flags=re.IGNORECASE)
     for eng, kor in sorted(_ALL_ENTITY_KO.items(), key=lambda kv: -len(kv[0])):
         result = re.sub(rf"\b{re.escape(eng)}\b", kor, result)
     for eng, kor in ISSUE_TYPE_KO.items():
         result = re.sub(rf"\b{re.escape(eng)}\b", kor, result)
+    # Collapse duplicate parentheticals created after translation, e.g. '의자(의자)' -> '의자'
+    result = re.sub(r"([가-힣A-Za-z0-9]+)\(\1\)", r"\1", result)
     return result
