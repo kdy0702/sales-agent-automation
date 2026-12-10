@@ -62,6 +62,41 @@ _ALL_ENTITY_KO: dict[str, str] = {
     **SUB_CATEGORY_KO,
 }
 
+_KO_TO_ENG: dict[str, str] = {
+    **{eng.lower(): eng for eng in _ALL_ENTITY_KO},
+    **{kor.lower(): eng for eng, kor in _ALL_ENTITY_KO.items()},
+    "it기기": "Technology",
+    "it 기기": "Technology",
+    "테크": "Technology",
+    "사무용품": "Office Supplies",
+    "서부 권역": "West",
+    "동부 권역": "East",
+    "중부 권역": "Central",
+    "남부 권역": "South",
+    "서부권역": "West",
+    "동부권역": "East",
+    "중부권역": "Central",
+    "남부권역": "South",
+    "사무 소모품": "Supplies",
+    "소모품": "Supplies",
+}
+
+
+def normalize_entity_to_english(value: str | None) -> str | None:
+    """Normalize Korean or English Region/Category/Sub-Category back to canonical English key."""
+    if value is None:
+        return None
+    stripped = str(value).strip()
+    if not stripped:
+        return None
+    lowered = stripped.lower()
+    if lowered in _KO_TO_ENG:
+        return _KO_TO_ENG[lowered]
+    for alias, eng in _KO_TO_ENG.items():
+        if len(alias) >= 2 and alias in lowered and not any("a" <= ch <= "z" for ch in lowered):
+            return eng
+    return stripped
+
 
 def ko_region(value: str | None) -> str:
     """Translate Superstore Region name to Korean."""

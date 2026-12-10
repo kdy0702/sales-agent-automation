@@ -6,6 +6,7 @@ import math
 import os
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -367,3 +368,101 @@ def retrieve_relevant_policies(
 def format_policy_citation(chunk: PolicyChunk) -> str:
     """Format a PolicyChunk into '[파일명 · 조항]' citation string."""
     return f"{chunk.doc_name} · {chunk.section_title}"
+
+
+def extract_numbers_from_chunks(chunks: Sequence[PolicyChunk]) -> set[float]:
+    """Extract policy threshold numbers from retrieved chunks for grounding whitelists."""
+    nums: set[float] = set()
+    for chunk in chunks:
+        for raw in re.findall(r"(?<![A-Za-z0-9_.])(-?\d[\d,]*(?:\.\d+)?)", chunk.text):
+            try:
+                val = float(raw.replace(",", ""))
+                nums.add(val)
+                nums.add(abs(val))
+            except ValueError:
+                continue
+    return nums
+
+
+def extract_policy_discount_overrides(
+    extra_docs: Sequence[tuple[str, str]] | None,
+) -> dict[str, tuple[float, str]]:
+    """Detect explicit category discount cap rules in uploaded policy markdown docs."""
+    if not extra_docs:
+        return {}
+    category_keywords = {
+        "Furniture": ("가구", "furniture", "테이블", "책장"),
+        "Office Supplies": ("사무용품", "office supplies", "소모품"),
+        "Technology": ("it 기기", "it기기", "technology", "사무기기"),
+    }
+    overrides: dict[str, tuple[float, str]] = {}
+    for doc_name, content in extra_docs:
+        if not content:
+            continue
+        for raw_line in content.splitlines():
+            line_lower = raw_line.lower()
+            if not any(kw in line_lower for kw in ("할인", "상한", "금지", "초과", "이내", "cap")):
+                continue
+            pct_matches = re.findall(r"(\d+(?:\.\d+)?)\s*%", raw_line)
+            if not pct_matches:
+                continue
+            cap_val = min(float(p) for p in pct_matches)
+            if not (0.0 <= cap_val <= 50.0):
+                continue
+            for cat, kws in category_keywords.items():
+                if any(kw in line_lower for kw in kws):
+                    prev = overrides.get(cat)
+                    if prev is None or cap_val < prev[0]:
+                        overrides[cat] = (cap_val, doc_name)
+    return overrides
+
+
+def retrieve_policies_batch(
+    queries: Sequence[str],
+    kb_dir: str | Path = DEFAULT_KB_DIR,
+    extra_docs: Sequence[tuple[str, str]] | None = None,
+    top_k: int = 3,
+    offline: bool = False,
+) -> list[list[PolicyChunk]]:
+    """Retrieve policy chunks for multiple queries concurrently (warming embed cache once)."""
+    if not queries:
+        return []
+    chunks = load_policy_chunks(kb_dir=kb_dir, extra_docs=extra_docs)
+    if not chunks:
+        return [[] for _ in queries]
+
+    api_key = _get_nvidia_api_key()
+    if not offline and api_key:
+        try:
+            missing_indices: list[int] = []
+            missing_texts: list[str] = []
+            for idx, chunk in enumerate(chunks):
+                cache_key = (chunk.doc_name, chunk.section_title, chunk.text)
+                if cache_key not in _PASSAGE_EMBED_CACHE:
+                    missing_indices.append(idx)
+                    missing_texts.append(chunk.text)
+            if missing_texts:
+                new_vecs = _embed_nvidia_nim(
+                    missing_texts, input_type="passage", api_key=api_key
+                )
+                for idx, vec in zip(missing_indices, new_vecs):
+                    c = chunks[idx]
+                    _PASSAGE_EMBED_CACHE[(c.doc_name, c.section_title, c.text)] = vec
+        except Exception:
+            pass
+
+    def _one(q: str) -> list[PolicyChunk]:
+        return retrieve_relevant_policies(
+            query=q,
+            kb_dir=kb_dir,
+            extra_docs=extra_docs,
+            top_k=top_k,
+            offline=offline,
+        )
+
+    if len(queries) == 1:
+        return [_one(queries[0])]
+
+    max_workers = min(4, len(queries))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        return list(pool.map(_one, queries))

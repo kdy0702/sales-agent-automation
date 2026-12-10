@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, Sequence
@@ -23,8 +24,18 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.agent import StrategyPlan, generate_strategy_plan, get_api_key
-from src.analytics import analyze_sales, compute_monthly_closing_view
+from src.agent import (
+    StrategyPlan,
+    compute_policy_strategy_diff,
+    generate_strategy_plan,
+    get_api_key,
+)
+from src.analytics import (
+    analyze_sales,
+    build_loss_drilldown,
+    compute_monthly_closing_view,
+    simulate_discount_cap_impact,
+)
 from src.ingestion import (
     MissingRequiredColumnsError,
     ensure_targets_for_sales,
@@ -770,6 +781,13 @@ def _clear_loaded_data() -> None:
         "uploaded_targets_bytes",
         "uploaded_targets_name",
         "active_data_signature",
+        "active_core_ai_signature",
+        "active_report_signature",
+        "strategy_filter_signature",
+        "cached_summary_sig",
+        "cached_summary",
+        "last_analysis_status",
+        "policy_diff_notes",
         "strategy_plan",
         "report_html",
         "report_pdf_bytes",
@@ -779,6 +797,7 @@ def _clear_loaded_data() -> None:
         "filter_categories",
         "analysis_view_mode",
         "selected_closing_month",
+        "tab2_scope",
     ):
         st.session_state.pop(key, None)
 
@@ -1345,27 +1364,71 @@ def main() -> None:
         run_strategy_btn = st.button("AI 전략 재분석", use_container_width=True)
         run_report_btn = st.button("임원 보고서 재생성", use_container_width=True)
 
-    summary = analyze_sales(
-        filtered_sales, filtered_targets, validation_report=validation_report
+    filter_sig = (
+        source_label,
+        len(sales_df),
+        len(filtered_sales),
+        tuple(sel_years),
+        tuple(sel_months),
+        tuple(sel_regions),
+        tuple(sel_categories),
     )
+    if st.session_state.get("cached_summary_sig") == filter_sig and isinstance(
+        st.session_state.get("cached_summary"), dict
+    ):
+        summary = st.session_state["cached_summary"]
+    else:
+        summary = analyze_sales(
+            filtered_sales, filtered_targets, validation_report=validation_report
+        )
+        st.session_state["cached_summary_sig"] = filter_sig
+        st.session_state["cached_summary"] = summary
 
     extra_docs_sig = tuple(
         (name, hashlib.md5(txt.encode("utf-8")).hexdigest()[:8])
         for name, txt in extra_policy_docs
     )
-    data_signature = (
+    core_ai_signature = (
         source_label,
         len(sales_df),
-        len(filtered_sales),
         force_offline,
         extra_docs_sig,
     )
-    dataset_changed = st.session_state.get("active_data_signature") != data_signature
+    core_ai_changed = st.session_state.get("active_core_ai_signature") != core_ai_signature
     force_refresh = bool(st.session_state.pop("force_refresh_strategy", False))
 
-    # Initialize or refresh M3 StrategyPlan & M4 HTML/PDF
-    if "strategy_plan" not in st.session_state or dataset_changed or force_refresh:
-        st.session_state["active_data_signature"] = data_signature
+    def _run_and_record_strategy(prev_plan: StrategyPlan | None) -> StrategyPlan:
+        t0 = time.perf_counter()
+        with st.spinner("NVIDIA NIM + 2단계 RAG로 사내 정책과 실적을 교차 분석 중입니다..."):
+            new_plan = generate_strategy_plan(
+                summary=summary,
+                output_path=None,
+                offline=force_offline,
+                extra_policy_docs=extra_policy_docs,
+            )
+        elapsed_sec = round(time.perf_counter() - t0, 2)
+        st.session_state["last_analysis_status"] = {
+            "run_at_kst": datetime.now(timezone(timedelta(hours=9))).strftime(
+                "%Y-%m-%d %H:%M:%S (KST)"
+            ),
+            "source_label": period_summary,
+            "elapsed_sec": elapsed_sec,
+            "engine_mode": new_plan.engine_mode,
+            "rag_mode": new_plan.rag_mode,
+            "verified": f"{new_plan.verified_count}/{new_plan.total_strategies}",
+        }
+        st.session_state["policy_diff_notes"] = compute_policy_strategy_diff(
+            prev_plan,
+            new_plan,
+            extra_doc_names=[name for name, _ in extra_policy_docs],
+        )
+        st.session_state["strategy_filter_signature"] = filter_sig
+        return new_plan
+
+    # Initialize or refresh M3 StrategyPlan ONLY on data/policy/mode changes or explicit button click (filter clicks stay instant!)
+    if "strategy_plan" not in st.session_state or core_ai_changed or force_refresh:
+        prev_plan_snapshot = st.session_state.get("strategy_plan")
+        st.session_state["active_core_ai_signature"] = core_ai_signature
         can_reuse_cached_offline = (
             force_offline
             and not force_refresh
@@ -1378,63 +1441,91 @@ def main() -> None:
         )
         if can_reuse_cached_offline:
             try:
-                st.session_state["strategy_plan"] = StrategyPlan.model_validate_json(
+                reused_plan = StrategyPlan.model_validate_json(
                     DEFAULT_STRATEGY_PATH.read_text(encoding="utf-8")
                 )
+                st.session_state["strategy_plan"] = reused_plan
+                st.session_state["last_analysis_status"] = {
+                    "run_at_kst": format_kst_timestamp(reused_plan.generated_at),
+                    "source_label": period_summary,
+                    "elapsed_sec": 0.0,
+                    "engine_mode": reused_plan.engine_mode,
+                    "rag_mode": reused_plan.rag_mode,
+                    "verified": f"{reused_plan.verified_count}/{reused_plan.total_strategies}",
+                }
+                st.session_state["strategy_filter_signature"] = filter_sig
             except Exception:
-                st.session_state["strategy_plan"] = generate_strategy_plan(
-                    summary=summary,
-                    output_path=DEFAULT_STRATEGY_PATH,
-                    offline=force_offline,
-                    extra_policy_docs=extra_policy_docs,
+                st.session_state["strategy_plan"] = _run_and_record_strategy(
+                    prev_plan_snapshot
                 )
         else:
-            st.session_state["strategy_plan"] = generate_strategy_plan(
-                summary=summary,
-                output_path=DEFAULT_STRATEGY_PATH,
-                offline=force_offline,
-                extra_policy_docs=extra_policy_docs,
+            st.session_state["strategy_plan"] = _run_and_record_strategy(
+                prev_plan_snapshot
             )
 
     if run_strategy_btn:
-        st.session_state["strategy_plan"] = generate_strategy_plan(
-            summary=summary,
-            output_path=DEFAULT_STRATEGY_PATH,
-            offline=force_offline,
-            extra_policy_docs=extra_policy_docs,
-        )
+        prev_plan_snapshot = st.session_state.get("strategy_plan")
+        st.session_state["strategy_plan"] = _run_and_record_strategy(prev_plan_snapshot)
         st.sidebar.success("AI 전략 재분석 및 수치 검증을 완료했습니다.")
 
     strategy_plan: StrategyPlan = st.session_state["strategy_plan"]
 
+    # Single-row Executive Header (PDF/HTML download buttons rendered right after Dual-View selection below)
+    # Wait: resolve Dual-View scope first so reports & PDF always reflect the currently selected closing month!
+    available_months = [
+        str(m["year_month"]) for m in summary.get("monthly_trend", [])
+    ]
+    pre_view_mode = st.session_state.get("analysis_view_mode", "전체 기간 추이")
+    pre_selected_month = st.session_state.get("selected_closing_month")
+    if pre_view_mode == "기준 마감월 선택" and available_months:
+        if pre_selected_month not in available_months:
+            pre_selected_month = available_months[-1]
+        active_closing_view: dict[str, Any] | None = compute_monthly_closing_view(
+            summary, pre_selected_month
+        )
+    else:
+        pre_selected_month = None
+        active_closing_view = None
+
+    report_signature = (
+        filter_sig,
+        strategy_plan.generated_at,
+        strategy_plan.verified_count,
+        tuple(s.target_segment for s in strategy_plan.strategies),
+        pre_view_mode,
+        pre_selected_month,
+    )
+    report_changed = st.session_state.get("active_report_signature") != report_signature
+
     if (
         run_report_btn
         or "report_html" not in st.session_state
-        or dataset_changed
+        or "report_pdf_bytes" not in st.session_state
+        or report_changed
+        or core_ai_changed
         or force_refresh
     ):
         html_content = generate_executive_report(
             summary=summary,
             strategy_plan=strategy_plan,
-            output_path=DEFAULT_REPORT_PATH,
+            output_path=None,
+            closing_view=active_closing_view,
         )
         st.session_state["report_html"] = html_content
-        pdf_out = generate_pdf_report(
-            html_path=DEFAULT_REPORT_PATH,
-            pdf_path=DEFAULT_PDF_PATH,
-        )
-        st.session_state["report_pdf_bytes"] = pdf_out.read_bytes()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_html = Path(tmp_dir) / "report.html"
+            tmp_pdf = Path(tmp_dir) / "report.pdf"
+            tmp_html.write_text(html_content, encoding="utf-8")
+            generate_pdf_report(
+                html_path=tmp_html,
+                pdf_path=tmp_pdf,
+                summary=summary,
+                highlight_month=pre_selected_month,
+            )
+            st.session_state["report_pdf_bytes"] = tmp_pdf.read_bytes()
+        st.session_state["active_report_signature"] = report_signature
         if run_report_btn:
             st.sidebar.success("임원 보고서 HTML 및 PDF를 재생성했습니다.")
-    elif "report_pdf_bytes" not in st.session_state:
-        if DEFAULT_PDF_PATH.exists():
-            st.session_state["report_pdf_bytes"] = DEFAULT_PDF_PATH.read_bytes()
-        elif DEFAULT_REPORT_PATH.exists():
-            pdf_out = generate_pdf_report(
-                html_path=DEFAULT_REPORT_PATH,
-                pdf_path=DEFAULT_PDF_PATH,
-            )
-            st.session_state["report_pdf_bytes"] = pdf_out.read_bytes()
 
     report_html: str = st.session_state.get("report_html", "")
     report_pdf_bytes: bytes | None = st.session_state.get("report_pdf_bytes")
@@ -1453,10 +1544,15 @@ def main() -> None:
         )
     with hdr_pdf:
         if report_pdf_bytes:
+            pdf_dl_name = (
+                f"executive_sales_report_{pre_selected_month}.pdf"
+                if pre_selected_month
+                else "executive_sales_report.pdf"
+            )
             st.download_button(
                 label="임원 보고서 PDF 다운로드",
                 data=report_pdf_bytes,
-                file_name="executive_sales_report.pdf",
+                file_name=pdf_dl_name,
                 mime="application/pdf",
                 type="primary",
                 use_container_width=True,
@@ -1464,41 +1560,40 @@ def main() -> None:
             )
     with hdr_html:
         if report_html:
+            html_dl_name = (
+                f"executive_sales_report_{pre_selected_month}.html"
+                if pre_selected_month
+                else "executive_sales_report.html"
+            )
             st.download_button(
                 label="HTML 다운로드",
                 data=report_html,
-                file_name="executive_sales_report.html",
+                file_name=html_dl_name,
                 mime="text/html",
                 use_container_width=True,
                 key="hdr_html_dl",
             )
 
-    # Compact Automation Status Strip + Refresh button
+    # Real-Time Session Analysis Status Strip + Refresh button (P0-2)
+    live_status = st.session_state.get("last_analysis_status")
     pipeline_status = load_pipeline_status(DEFAULT_STATUS_PATH)
     st_col, ref_col = st.columns([5.2, 1.3], vertical_alignment="center")
     with st_col:
-        if pipeline_status:
-            status_state = pipeline_status.get("status", "unknown")
-            last_run_kst = format_kst_timestamp(pipeline_status.get("last_run_at"))
-            src_file = pipeline_status.get("source_file", "기본 파일")
-            elapsed = pipeline_status.get("elapsed_sec", "-")
-            state_ko = "정상 완료" if status_state == "success" else "실행 실패"
-            cls_extra = "" if status_state == "success" else " fail"
+        if live_status:
             st.markdown(
-                f"<div class='status-strip{cls_extra}'>"
-                f"<strong>최근 자동화 실행 시각:</strong> {html.escape(last_run_kst)} · "
-                f"<strong>처리 파일명:</strong> {html.escape(str(src_file))} · "
-                f"<strong>소요 시간:</strong> {html.escape(str(elapsed))}초 · "
-                f"<strong>상태:</strong> {state_ko}"
+                f"<div class='status-strip'>"
+                f"<strong>최근 분석 시각:</strong> {html.escape(str(live_status['run_at_kst']))} · "
+                f"<strong>분석 데이터:</strong> {html.escape(str(live_status['source_label']))} · "
+                f"<strong>소요 시간:</strong> {html.escape(str(live_status['elapsed_sec']))}초 · "
+                f"<strong>엔진:</strong> {html.escape(str(live_status['engine_mode']))} · "
+                f"<strong>검증:</strong> {html.escape(str(live_status['verified']))}"
                 "</div>",
                 unsafe_allow_html=True,
             )
-        else:
-            st.markdown(
-                "<div class='status-strip'>자동화 폴더 감시 실행 이력이 아직 없습니다. "
-                "<code>inbox/</code>에 CSV 파일을 넣으면 자동 분석됩니다.</div>",
-                unsafe_allow_html=True,
-            )
+        if pipeline_status:
+            p_kst = format_kst_timestamp(pipeline_status.get("last_run_at"))
+            p_file = pipeline_status.get("source_file", "기본 파일")
+            st.caption(f"📁 폴더 감시 자동 실행(inbox) 최근 이력: {p_kst} · {p_file}")
     with ref_col:
         if st.button("최신 결과 새로고침", use_container_width=True):
             st.cache_data.clear()
@@ -1506,16 +1601,16 @@ def main() -> None:
                 "strategy_plan",
                 "report_html",
                 "report_pdf_bytes",
-                "active_data_signature",
+                "active_core_ai_signature",
+                "active_report_signature",
+                "cached_summary_sig",
+                "cached_summary",
             ):
                 st.session_state.pop(cache_key, None)
             st.session_state["force_refresh_strategy"] = True
             st.rerun()
 
     # Dual-View Analysis Scope Control (전체 기간 추이 vs 기준 마감월 선택)
-    available_months = [
-        str(m["year_month"]) for m in summary.get("monthly_trend", [])
-    ]
     ctrl_c1, ctrl_c2 = st.columns([2.4, 1.6], vertical_alignment="center")
     with ctrl_c1:
         view_mode = st.radio(
@@ -1630,7 +1725,11 @@ def main() -> None:
                         else ("목표 근접 주의" if c_ach_tone == "warn" else "목표 미달 위험")
                     ),
                     badge_tone=c_ach_tone,
-                    sub_text=f"당월 목표 미달 {closing['target_miss_count']}건",
+                    sub_text=(
+                        "임시 기준 목표 (당월×1.05 · 4개월+ 누적 권장)"
+                        if summary["metadata"].get("single_month_provisional_target")
+                        else f"당월 목표 미달 {closing['target_miss_count']}건"
+                    ),
                 ),
                 unsafe_allow_html=True,
             )
@@ -1750,17 +1849,22 @@ def main() -> None:
                         else ("목표 근접 주의" if ach_tone == "warn" else "목표 미달 위험")
                     ),
                     badge_tone=ach_tone,
-                    sub_text=f"목표 미달 구간 {counts['target_miss_count']}건",
+                    sub_text=(
+                        "임시 기준 목표 (당월×1.05 · 4개월+ 누적 권장)"
+                        if summary["metadata"].get("single_month_provisional_target")
+                        else f"목표 미달 구간 {counts['target_miss_count']}건"
+                    ),
                 ),
                 unsafe_allow_html=True,
             )
+            weighted_disc = kpi.get("weighted_avg_discount_pct", kpi["avg_discount_pct"])
             k3.markdown(
                 _render_kpi_card(
                     label="총 영업이익 · 영업이익률",
                     value=f"${kpi['total_profit']:,.2f}",
                     badge_text=f"이익률 {margin:.2f}%" if margin is not None else "산출 불가",
                     badge_tone=margin_tone,
-                    sub_text=f"평균 할인율 {kpi['avg_discount_pct']:.2f}%",
+                    sub_text=f"단순 할인 {kpi['avg_discount_pct']:.2f}% · 매출가중 {weighted_disc:.2f}%",
                 ),
                 unsafe_allow_html=True,
             )
@@ -1804,6 +1908,32 @@ def main() -> None:
                 )
 
     with tab2:
+        # Closing-month scope sync inside Tab 2 (P0-3)
+        tab2_sales_df = filtered_sales
+        tab2_summary = summary
+        if view_mode == "기준 마감월 선택" and selected_closing_month:
+            scope_choice = st.radio(
+                "리스크 진단 대상 기간",
+                [f"선택 마감월 집중 ({selected_closing_month})", "전체 필터 기간"],
+                horizontal=True,
+                key="tab2_scope",
+            )
+            if scope_choice.startswith("선택 마감월"):
+                tab2_sales_df = filtered_sales.loc[
+                    filtered_sales["Year-Month"].astype(str) == selected_closing_month
+                ].copy()
+                t2_targets = (
+                    filtered_targets.loc[
+                        filtered_targets["Year-Month"].astype(str) == selected_closing_month
+                    ].copy()
+                    if filtered_targets is not None
+                    else None
+                )
+                tab2_summary = analyze_sales(
+                    tab2_sales_df, t2_targets, auto_generate_targets=False
+                )
+
+        t2_counts = tab2_summary["underperforming_segments"]["summary_counts"]
         st.markdown(
             "<div style='margin-bottom:10px;'>"
             "<span class='pill pill-miss'>목표 미달 (달성률 80% 미만)</span>"
@@ -1817,42 +1947,42 @@ def main() -> None:
         r1.markdown(
             _render_kpi_card(
                 "목표 미달 구간",
-                f"{counts['target_miss_count']}건",
+                f"{t2_counts['target_miss_count']}건",
                 "달성률 80% 미만",
-                "warn" if counts["target_miss_count"] > 0 else "ok",
+                "warn" if t2_counts["target_miss_count"] > 0 else "ok",
             ),
             unsafe_allow_html=True,
         )
         r2.markdown(
             _render_kpi_card(
                 "할인 수익성 악화 구간",
-                f"{counts['margin_erosion_segment_count']}건",
-                f"적자 품목 {counts['margin_erosion_sub_category_count']}개",
-                "danger" if counts["margin_erosion_segment_count"] > 0 else "ok",
+                f"{t2_counts['margin_erosion_segment_count']}건",
+                f"적자 품목 {t2_counts['margin_erosion_sub_category_count']}개",
+                "danger" if t2_counts["margin_erosion_segment_count"] > 0 else "ok",
             ),
             unsafe_allow_html=True,
         )
         r3.markdown(
             _render_kpi_card(
                 "전월 대비 급락 구간",
-                f"{counts['mom_drop_segment_count']}건",
+                f"{t2_counts['mom_drop_segment_count']}건",
                 "전월 대비 -15% 이하",
-                "warn" if counts["mom_drop_segment_count"] > 0 else "ok",
+                "warn" if t2_counts["mom_drop_segment_count"] > 0 else "ok",
             ),
             unsafe_allow_html=True,
         )
         r4.markdown(
             _render_kpi_card(
                 "복합 위기 구간 (2중 이상)",
-                f"{counts['multi_flag_critical_count']}건",
+                f"{t2_counts['multi_flag_critical_count']}건",
                 "즉시 개선 최우선",
-                "danger" if counts["multi_flag_critical_count"] > 0 else "ok",
+                "danger" if t2_counts["multi_flag_critical_count"] > 0 else "ok",
             ),
             unsafe_allow_html=True,
         )
 
         st.plotly_chart(
-            _build_discount_profit_scatter(filtered_sales),
+            _build_discount_profit_scatter(tab2_sales_df),
             use_container_width=True,
             config=PLOTLY_CONFIG,
         )
@@ -1867,7 +1997,7 @@ def main() -> None:
                 "전월 대비 급락 구간",
             ],
         )
-        under = summary["underperforming_segments"]
+        under = tab2_summary["underperforming_segments"]
         if seg_choice == "할인 수익성 악화 (세부 품목별)":
             table_df = _localize_underperformance_df(
                 under["margin_erosion"]["by_sub_category"], mode="sub_category"
@@ -1885,6 +2015,128 @@ def main() -> None:
                 raw_map[seg_choice], mode="segment"
             )
         st.dataframe(table_df, use_container_width=True, hide_index=True)
+
+        # P2-4: Loss Driver Drilldown (State / Segment / Top 10 Loss Orders + CSV export)
+        st.markdown("---")
+        st.subheader("적자 원인 드릴다운 (주·고객군·최대 적자 주문 Top 10)")
+        drilldown = build_loss_drilldown(tab2_sales_df, top_n=10)
+        d_col1, d_col2 = st.columns(2)
+        with d_col1:
+            st.caption("주(State)별 누적 손익 하위 Top 10")
+            state_rows = [
+                {
+                    "권역": ko_region(r["region"]),
+                    "주(State)": r["state"],
+                    "매출액 ($)": f"${r['sales']:,.2f}",
+                    "영업이익 ($)": f"${r['profit']:,.2f}",
+                    "이익률 (%)": f"{r['profit_margin_pct']:.2f}%" if r["profit_margin_pct"] is not None else "산출 불가",
+                    "평균 할인율": f"{r['avg_discount_pct']:.1f}%",
+                }
+                for r in drilldown["by_state_loss"]
+            ]
+            st.dataframe(pd.DataFrame(state_rows), use_container_width=True, hide_index=True)
+        with d_col2:
+            st.caption("고객군(Segment)별 손익 구조")
+            seg_rows = [
+                {
+                    "고객군": r["segment"],
+                    "매출액 ($)": f"${r['sales']:,.2f}",
+                    "영업이익 ($)": f"${r['profit']:,.2f}",
+                    "이익률 (%)": f"{r['profit_margin_pct']:.2f}%" if r["profit_margin_pct"] is not None else "산출 불가",
+                    "평균 할인율": f"{r['avg_discount_pct']:.1f}%",
+                    "주문 건수": r["order_count"],
+                }
+                for r in drilldown["by_segment"]
+            ]
+            st.dataframe(pd.DataFrame(seg_rows), use_container_width=True, hide_index=True)
+
+        loss_orders_df = pd.DataFrame(
+            [
+                {
+                    "주문번호": r["order_id"],
+                    "주문일": r["order_date"],
+                    "권역": ko_region(r["region"]),
+                    "주(State)": r["state"],
+                    "고객명": r["customer_name"],
+                    "카테고리": ko_category(r["category"]),
+                    "세부 품목": ko_sub_category(r["sub_category"]),
+                    "매출액 ($)": r["sales"],
+                    "할인율 (%)": r["discount_pct"],
+                    "영업이익 ($)": r["profit"],
+                }
+                for r in drilldown["top_loss_orders"]
+            ]
+        )
+        lo_hdr, lo_dl = st.columns([3.5, 1.5], vertical_alignment="center")
+        lo_hdr.caption("영업이익 손실 상위 10개 주문")
+        if not loss_orders_df.empty:
+            all_loss_csv = tab2_sales_df.loc[tab2_sales_df["Profit"] < 0].sort_values(
+                "Profit", ascending=True
+            ).to_csv(index=False, encoding="utf-8-sig")
+            lo_dl.download_button(
+                "적자 주문 전체 CSV 다운로드",
+                data=all_loss_csv,
+                file_name="loss_orders_drilldown.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        st.dataframe(loss_orders_df, use_container_width=True, hide_index=True)
+
+        # P3-1: Discount Cap What-If Profitability Simulator
+        st.markdown("---")
+        st.subheader("할인 상한 What-If 수익성 시뮬레이터 (실측 거래 기반)")
+        sc1, sc2, sc3, sc4 = st.columns(4)
+        cap_furn = sc1.slider("가구 할인 상한 (%)", 0, 30, 10, step=1, key="sim_cap_furn")
+        cap_off = sc2.slider("사무용품 할인 상한 (%)", 0, 30, 15, step=1, key="sim_cap_off")
+        cap_tech = sc3.slider("IT 기기 할인 상한 (%)", 0, 30, 15, step=1, key="sim_cap_tech")
+        retention = sc4.slider("할인 축소 시 물량 유지율 (%)", 50, 100, 85, step=5, key="sim_retention")
+
+        sim = simulate_discount_cap_impact(
+            tab2_sales_df,
+            category_caps_pct={
+                "Furniture": float(cap_furn),
+                "Office Supplies": float(cap_off),
+                "Technology": float(cap_tech),
+            },
+            demand_retention=retention / 100.0,
+        )
+        sm1, sm2, sm3, sm4 = st.columns(4)
+        sm1.markdown(
+            _render_kpi_card(
+                "상한 초과 영향 주문",
+                f"{sim['affected_orders']:,}건",
+                f"거래 항목 {sim['affected_rows']:,}건",
+                "warn" if sim["affected_rows"] > 0 else "ok",
+            ),
+            unsafe_allow_html=True,
+        )
+        sm2.markdown(
+            _render_kpi_card(
+                "현재 vs 예상 영업이익",
+                f"${sim['projected_profit']:,.0f}",
+                f"현재 ${sim['current_profit']:,.0f}",
+                "ok" if sim["estimated_profit_gain"] >= 0 else "danger",
+            ),
+            unsafe_allow_html=True,
+        )
+        sm3.markdown(
+            _render_kpi_card(
+                "추정 영업이익 개선액",
+                f"+${sim['estimated_profit_gain']:,.0f}" if sim["estimated_profit_gain"] >= 0 else f"-${abs(sim['estimated_profit_gain']):,.0f}",
+                "실측 마진 재계산",
+                "ok" if sim["estimated_profit_gain"] > 0 else "warn",
+            ),
+            unsafe_allow_html=True,
+        )
+        sm4.markdown(
+            _render_kpi_card(
+                "영업이익률 개선",
+                f"{sim['projected_margin_pct']:.2f}%" if sim["projected_margin_pct"] is not None else "산출 불가",
+                f"기존 {sim['current_margin_pct']:.2f}%" if sim["current_margin_pct"] is not None else "-",
+                "ok" if (sim["projected_margin_pct"] or 0) >= (sim["current_margin_pct"] or 0) else "warn",
+            ),
+            unsafe_allow_html=True,
+        )
 
     with tab3:
         engine_label = strategy_plan.engine_mode or ko_execution_mode(
@@ -1930,6 +2182,15 @@ def main() -> None:
         if strategy_plan.fallback_reason:
             st.caption(f"ℹ️ Live AI 폴백 안내: {strategy_plan.fallback_reason}")
 
+        if st.session_state.get("strategy_filter_signature") != filter_sig:
+            st.info(
+                "조회 필터가 변경되었습니다. 현재 필터 구간에 맞춘 새 전략을 보려면 사이드바의 [AI 전략 재분석] 버튼을 눌러주세요."
+            )
+
+        diff_notes = st.session_state.get("policy_diff_notes") or []
+        if diff_notes:
+            st.success("📌 사내 정책 반영 변경 요약: " + " · ".join(diff_notes))
+
         st.markdown(
             f"<div class='strategy-cause'><strong>핵심 요약 진단:</strong> "
             f"{_highlight_numbers_html(localize_segment_text(strategy_plan.executive_diagnosis))}</div>",
@@ -1961,6 +2222,17 @@ def main() -> None:
                 f"<span class='pill pill-live' style='margin-top:6px;'>근거 정책: {html.escape(ref)}</span>"
                 for ref in (item.policy_references or [])
             )
+            details_lines = "<br/>".join(
+                html.escape(d) for d in (item.grounding_details or [])
+            )
+            details_html = (
+                f"<details style='margin-top:6px;font-size:0.78rem;color:#475569;'>"
+                f"<summary style='cursor:pointer;font-weight:600;'>수치 검증 상세 보기</summary>"
+                f"<div style='padding:4px 8px;background:#F8FAFC;border-radius:6px;margin-top:4px;'>{details_lines}</div>"
+                "</details>"
+                if details_lines
+                else ""
+            )
 
             st.markdown(
                 f"""
@@ -1986,6 +2258,7 @@ def main() -> None:
                     <span style="color:#334155;">{impact_summary}</span>
                   </div>
                   {f"<div style='margin-top:8px;font-size:0.82rem;color:#334155;'><strong>② 사내 조직문화·정책 반영 근거:</strong> {policy_badges_html}</div>" if policy_badges_html else ""}
+                  {details_html}
                 </div>
                 """,
                 unsafe_allow_html=True,

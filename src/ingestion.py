@@ -489,7 +489,11 @@ def merge_and_deduplicate_sales(
     if "Row ID" in combined.columns and combined["Row ID"].notna().all():
         dedup_cols = ["Row ID"]
     elif "Order ID" in combined.columns and "Product ID" in combined.columns:
-        dedup_cols = ["Order ID", "Product ID"]
+        dedup_cols = [
+            c
+            for c in ("Order ID", "Product ID", "Sales", "Quantity", "Discount", "Profit")
+            if c in combined.columns
+        ]
     else:
         dedup_cols = [c for c in REQUIRED_SALES_COLUMNS if c in combined.columns]
 

@@ -149,10 +149,98 @@ def _build_region_category_matrix_html(summary: dict[str, Any]) -> str:
     )
 
 
+def _build_monthly_trend_svg(
+    monthly_trend: list[dict[str, Any]],
+    highlight_month: str | None = None,
+) -> str:
+    """Render a lightweight pure-SVG monthly sales vs target + average chart."""
+    if not monthly_trend:
+        return ""
+    rows = monthly_trend[-12:] if len(monthly_trend) > 12 else monthly_trend
+    n = len(rows)
+    w, h = 960, 210
+    pad_l, pad_r, pad_t, pad_b = 56, 20, 22, 34
+    plot_w = w - pad_l - pad_r
+    plot_h = h - pad_t - pad_b
+
+    max_val = max(
+        [max(float(m.get("sales") or 0), float(m.get("target_sales") or 0)) for m in rows]
+        or [1.0]
+    )
+    max_val = max(max_val, 1.0)
+    avg_sales = sum(float(m.get("sales") or 0.0) for m in rows) / n
+
+    def _y(val: float) -> float:
+        return pad_t + plot_h - (max(0.0, val) / max_val) * plot_h
+
+    slot_w = plot_w / max(1, n)
+    bar_w = max(12.0, min(42.0, slot_w * 0.56))
+
+    parts: list[str] = [
+        f'<svg viewBox="0 0 {w} {h}" width="100%" style="max-width:100%;height:auto;margin:6px 0 12px 0;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:8px;" xmlns="http://www.w3.org/2000/svg">'
+    ]
+
+    # Grid lines + Y labels (0%, 50%, 100%)
+    for frac in (0.0, 0.5, 1.0):
+        gy = _y(max_val * frac)
+        parts.append(
+            f'<line x1="{pad_l}" y1="{gy:.1f}" x2="{w - pad_r}" y2="{gy:.1f}" stroke="#F1F5F9" stroke-width="1"/>'
+        )
+        parts.append(
+            f'<text x="{pad_l - 6}" y="{gy + 3:.1f}" text-anchor="end" font-size="9.5" fill="#64748B">${max_val * frac:,.0f}</text>'
+        )
+
+    target_pts: list[str] = []
+    for idx, m in enumerate(rows):
+        ym = str(m.get("year_month", ""))
+        sales_val = float(m.get("sales") or 0.0)
+        target_val = m.get("target_sales")
+        cx = pad_l + (idx + 0.5) * slot_w
+        bx = cx - bar_w / 2.0
+        by = _y(sales_val)
+        bh = (pad_t + plot_h) - by
+        is_hl = bool(highlight_month and ym == highlight_month)
+        fill = "#0F2744" if is_hl else ("#93C5FD" if highlight_month else "#2563EB")
+        stroke = ' stroke="#F59E0B" stroke-width="2"' if is_hl else ""
+        parts.append(
+            f'<rect x="{bx:.1f}" y="{by:.1f}" width="{bar_w:.1f}" height="{max(1.0, bh):.1f}" rx="3" fill="{fill}"{stroke}/>'
+        )
+        label = ym[2:] if len(ym) == 7 else ym
+        parts.append(
+            f'<text x="{cx:.1f}" y="{h - 12}" text-anchor="middle" font-size="9.5" font-weight="{"700" if is_hl else "400"}" fill="{"#0F2744" if is_hl else "#64748B"}">{_esc(label)}</text>'
+        )
+        if target_val is not None:
+            target_pts.append(f"{cx:.1f},{_y(float(target_val)):.1f}")
+
+    # Monthly average line
+    avg_y = _y(avg_sales)
+    parts.append(
+        f'<line x1="{pad_l}" y1="{avg_y:.1f}" x2="{w - pad_r}" y2="{avg_y:.1f}" stroke="#64748B" stroke-width="1.4" stroke-dasharray="4,4"/>'
+    )
+    parts.append(
+        f'<text x="{pad_l + 6}" y="{max(pad_t + 10, avg_y - 4):.1f}" font-size="9.5" font-weight="700" fill="#475569">월평균 ${avg_sales:,.0f}</text>'
+    )
+
+    # Target polyline
+    if len(target_pts) >= 2:
+        parts.append(
+            f'<polyline fill="none" stroke="#F59E0B" stroke-width="2.2" stroke-dasharray="5,3" points="{" ".join(target_pts)}"/>'
+        )
+        for pt in target_pts:
+            px_s, py_s = pt.split(",")
+            parts.append(
+                f'<circle cx="{px_s}" cy="{py_s}" r="3" fill="#F59E0B"/>'
+            )
+
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 def generate_executive_report(
     summary: dict[str, Any] | str | Path = "outputs/analysis_summary.json",
     strategy_plan: StrategyPlan | dict[str, Any] | str | Path = "outputs/strategy_plan.json",
     output_path: str | Path | None = "outputs/executive_sales_report.html",
+    closing_view: dict[str, Any] | None = None,
 ) -> str:
     """Render consulting-grade standalone HTML executive sales report."""
     summary_data = _load_json_or_dict(summary)
@@ -165,6 +253,11 @@ def generate_executive_report(
     monthly = summary_data.get("monthly_trend", [])
     recent_months = monthly[-12:] if len(monthly) > 12 else monthly
     date_range = kpi.get("date_range", {})
+    selected_month = (
+        str(closing_view["selected_month"])
+        if closing_view and closing_view.get("selected_month")
+        else None
+    )
 
     total_warnings_count = (
         int(counts.get("target_miss_count", 0))
@@ -203,9 +296,15 @@ def generate_executive_report(
         if not flags_html:
             flags_html.append("<span class='badge badge-neutral'>정상</span>")
 
+        row_style = (
+            " style='background:#EFF6FF;font-weight:700;'"
+            if (selected_month and str(m.get("year_month")) == selected_month)
+            else ""
+        )
         monthly_rows_html.append(
-            "<tr>"
-            f"<td><strong>{_esc(m.get('year_month'))}</strong></td>"
+            f"<tr{row_style}>"
+            f"<td><strong>{_esc(m.get('year_month'))}</strong>"
+            f"{' <span class=\"badge badge-info\">기준월</span>' if (selected_month and str(m.get('year_month')) == selected_month) else ''}</td>"
             f"<td class='num'>{_fmt_money(sales_val)}"
             f"<div class='bar-track'><div class='bar-fill' style='width:{bar_width:.1f}%'></div></div></td>"
             f"<td class='num'>{_fmt_money(target_val)}</td>"
@@ -311,6 +410,37 @@ def generate_executive_report(
 
     matrix_html = _build_region_category_matrix_html(summary_data)
     mode_label = _esc(ko_execution_mode(strategy_data.get("execution_mode")))
+    monthly_svg_html = _build_monthly_trend_svg(recent_months, highlight_month=selected_month)
+    closing_banner_html = ""
+    if selected_month and closing_view:
+        c_mom = closing_view.get("sales_mom_pct")
+        c_vs_avg = closing_view.get("sales_vs_avg_pct")
+        closing_banner_html = (
+            "<div class='kpi-grid' style='margin-bottom:10px;'>"
+            f"<div class='kpi-card' style='border-top-color:#1D4ED8;background:#EFF6FF;'>"
+            f"<div class='kpi-label'>당월 마감 매출 ({_esc(selected_month)})</div>"
+            f"<div class='kpi-value'>{_fmt_money(closing_view.get('sales'))}</div>"
+            f"<div class='kpi-sub'>전월 대비 {_fmt_pct(c_mom)} · 월평균 대비 {_fmt_pct(c_vs_avg)}</div></div>"
+            f"<div class='kpi-card' style='border-top-color:#1D4ED8;background:#EFF6FF;'>"
+            f"<div class='kpi-label'>당월 목표 달성률</div>"
+            f"<div class='kpi-value'>{_fmt_pct(closing_view.get('achievement_rate_pct'))}</div>"
+            f"<div class='kpi-sub'>당월 목표 {_fmt_money(closing_view.get('target_sales'))} · 미달 {_esc(closing_view.get('target_miss_count', 0))}건</div></div>"
+            f"<div class='kpi-card' style='border-top-color:#1D4ED8;background:#EFF6FF;'>"
+            f"<div class='kpi-label'>당월 영업이익 · 이익률</div>"
+            f"<div class='kpi-value'>{_fmt_money(closing_view.get('profit'))}</div>"
+            f"<div class='kpi-sub'>이익률 {_fmt_pct(closing_view.get('profit_margin_pct'))} · 할인 {_fmt_pct(closing_view.get('avg_discount_pct'))}</div></div>"
+            f"<div class='kpi-card risk'>"
+            f"<div class='kpi-label'>당월 저성과 경고</div>"
+            f"<div class='kpi-value'>{_esc(closing_view.get('total_alerts_count', 0))}건</div>"
+            f"<div class='kpi-sub'>복합 위기 {_esc(closing_view.get('multi_flag_critical_count', 0))}건 · 할인 악화 {_esc(closing_view.get('margin_erosion_segment_count', 0))}건</div></div>"
+            "</div>"
+        )
+    closing_meta_part = f" · <strong>기준 마감월:</strong> {_esc(selected_month)}" if selected_month else ""
+    weighted_disc_sub = (
+        f" · 매출가중 {_fmt_pct(kpi.get('weighted_avg_discount_pct'))}"
+        if kpi.get("weighted_avg_discount_pct") is not None
+        else ""
+    )
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="ko">
@@ -549,9 +679,9 @@ def generate_executive_report(
   <div class="container">
     <header class="report-header">
       <div>
-        <h1>임원 보고용 월간 영업성과 분석 보고서</h1>
+        <h1>임원 보고용 {f"{_esc(selected_month)} 월간 마감 " if selected_month else ""}영업성과 분석 보고서</h1>
         <div class="meta-line">
-          분석 기간: {_esc(date_range.get('start'))} ~ {_esc(date_range.get('end'))} ({_esc(date_range.get('months_count'))}개월) ·
+          분석 기간: {_esc(date_range.get('start'))} ~ {_esc(date_range.get('end'))} ({_esc(date_range.get('months_count'))}개월){closing_meta_part} ·
           유효 데이터: {_esc(val_rep.get('valid_rows', 0))}건 / 전체 {_esc(val_rep.get('total_rows', 0))}건 (제거 {_esc(val_rep.get('dropped_rows', 0))}건)
         </div>
       </div>
@@ -563,6 +693,7 @@ def generate_executive_report(
 
     <section id="executive-summary">
       <h2 class="section-title">1. 핵심 요약</h2>
+      {closing_banner_html}
       <div class="kpi-grid">
         <div class="kpi-card">
           <div class="kpi-label">총 매출액</div>
@@ -577,7 +708,7 @@ def generate_executive_report(
         <div class="kpi-card">
           <div class="kpi-label">총 영업이익 · 영업이익률</div>
           <div class="kpi-value">{_fmt_money(kpi.get('total_profit'))}</div>
-          <div class="kpi-sub">영업이익률 {_fmt_pct(kpi.get('overall_profit_margin_pct'))} · 평균 할인율 {_fmt_pct(kpi.get('avg_discount_pct'))}</div>
+          <div class="kpi-sub">영업이익률 {_fmt_pct(kpi.get('overall_profit_margin_pct'))} · 평균 할인율 {_fmt_pct(kpi.get('avg_discount_pct'))}{weighted_disc_sub}</div>
         </div>
         <div class="kpi-card risk">
           <div class="kpi-label">저성과 경고 건수</div>
@@ -592,6 +723,7 @@ def generate_executive_report(
 
     <section id="monthly-trend">
       <h2 class="section-title">2. 월별 매출액 대비 목표 매출 추이 및 영업이익률 요약 (최근 {len(recent_months)}개월)</h2>
+      {monthly_svg_html}
       <table>
         <thead>
           <tr>
@@ -901,7 +1033,115 @@ def _register_reportlab_fonts() -> tuple[str, str]:
     return "Helvetica", "Helvetica-Bold"
 
 
-def _render_html_to_pdf_reportlab(html_text: str, pdf_file: Path) -> None:
+def _build_reportlab_monthly_chart(
+    monthly_trend: list[dict[str, Any]],
+    avail_width: float,
+    font_reg: str,
+    highlight_month: str | None = None,
+) -> Any | None:
+    """Create a ReportLab Drawing showing monthly sales bars, target line, and average line."""
+    rows = monthly_trend[-12:] if len(monthly_trend) > 12 else monthly_trend
+    if not rows:
+        return None
+    from reportlab.graphics.shapes import Drawing, Line, PolyLine, Rect, String
+    from reportlab.lib import colors
+
+    w = float(avail_width)
+    h = 115.0
+    pad_l, pad_r, pad_t, pad_b = 38.0, 12.0, 14.0, 20.0
+    plot_w = max(50.0, w - pad_l - pad_r)
+    plot_h = max(30.0, h - pad_t - pad_b)
+
+    max_val = max(
+        [max(float(m.get("sales") or 0), float(m.get("target_sales") or 0)) for m in rows]
+        or [1.0]
+    )
+    max_val = max(max_val, 1.0)
+    avg_sales = sum(float(m.get("sales") or 0.0) for m in rows) / len(rows)
+
+    def _y(val: float) -> float:
+        return pad_b + (max(0.0, val) / max_val) * plot_h
+
+    d = Drawing(w, h)
+    # Baseline axis
+    d.add(
+        Line(pad_l, pad_b, w - pad_r, pad_b, strokeColor=colors.HexColor("#CBD5E1"), strokeWidth=0.6)
+    )
+    d.add(
+        String(pad_l - 4, pad_b, "$0", fontName=font_reg, fontSize=6.5, fillColor=colors.HexColor("#64748B"), textAnchor="end")
+    )
+    d.add(
+        String(pad_l - 4, pad_b + plot_h - 4, f"${max_val/1000:,.0f}K", fontName=font_reg, fontSize=6.5, fillColor=colors.HexColor("#64748B"), textAnchor="end")
+    )
+
+    slot_w = plot_w / len(rows)
+    bar_w = max(8.0, min(26.0, slot_w * 0.54))
+    target_coords: list[float] = []
+
+    for idx, m in enumerate(rows):
+        ym = str(m.get("year_month", ""))
+        sales_val = float(m.get("sales") or 0.0)
+        target_val = m.get("target_sales")
+        cx = pad_l + (idx + 0.5) * slot_w
+        bar_h = max(1.0, (sales_val / max_val) * plot_h)
+        is_hl = bool(highlight_month and ym == highlight_month)
+        bar_color = (
+            colors.HexColor("#0F2744")
+            if is_hl
+            else (colors.HexColor("#93C5FD") if highlight_month else colors.HexColor("#2563EB"))
+        )
+        d.add(
+            Rect(cx - bar_w / 2.0, pad_b, bar_w, bar_h, fillColor=bar_color, strokeColor=bar_color, strokeWidth=0.2)
+        )
+        lbl = ym[2:] if len(ym) == 7 else ym
+        d.add(
+            String(cx, 6, lbl, fontName=font_reg, fontSize=6.5, fillColor=colors.HexColor("#475569"), textAnchor="middle")
+        )
+        if target_val is not None:
+            target_coords.extend([cx, _y(float(target_val))])
+
+    # Monthly average dashed line
+    avg_y = _y(avg_sales)
+    d.add(
+        Line(
+            pad_l,
+            avg_y,
+            w - pad_r,
+            avg_y,
+            strokeColor=colors.HexColor("#64748B"),
+            strokeWidth=0.9,
+            strokeDashArray=[3, 3],
+        )
+    )
+    d.add(
+        String(
+            pad_l + 4,
+            min(h - 9, avg_y + 3),
+            f"월평균 ${avg_sales:,.0f}",
+            fontName=font_reg,
+            fontSize=6.5,
+            fillColor=colors.HexColor("#475569"),
+        )
+    )
+
+    # Target polyline
+    if len(target_coords) >= 4:
+        d.add(
+            PolyLine(
+                target_coords,
+                strokeColor=colors.HexColor("#F59E0B"),
+                strokeWidth=1.4,
+            )
+        )
+    return d
+
+
+def _render_html_to_pdf_reportlab(
+    html_text: str,
+    pdf_file: Path,
+    summary: dict[str, Any] | None = None,
+    highlight_month: str | None = None,
+) -> None:
     """Pure-Python ReportLab PDF generator from executive report HTML."""
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
@@ -1009,6 +1249,16 @@ def _render_html_to_pdf_reportlab(html_text: str, pdf_file: Path) -> None:
             elif btype == "h2":
                 story.append(Spacer(1, 3))
                 story.append(Paragraph(html.escape(blk["text"]), style_h2))
+                if summary and blk["text"].startswith("2.") and summary.get("monthly_trend"):
+                    chart_drawing = _build_reportlab_monthly_chart(
+                        summary["monthly_trend"],
+                        avail_width=avail_width,
+                        font_reg=font_reg,
+                        highlight_month=highlight_month,
+                    )
+                    if chart_drawing is not None:
+                        story.append(chart_drawing)
+                        story.append(Spacer(1, 4))
             elif btype == "h3":
                 story.append(Paragraph(html.escape(blk["text"]), style_h3))
             elif btype == "meta":
@@ -1081,6 +1331,8 @@ def _find_headless_browser() -> str | None:
 def generate_pdf_report(
     html_path: str | Path,
     pdf_path: str | Path,
+    summary: dict[str, Any] | None = None,
+    highlight_month: str | None = None,
 ) -> Path:
     """Convert HTML executive report to PDF with multi-tier fallback.
 
@@ -1177,7 +1429,12 @@ def generate_pdf_report(
 
     # 5. Pure-Python ReportLab fallback
     html_text = html_file.read_text(encoding="utf-8")
-    _render_html_to_pdf_reportlab(html_text, pdf_file)
+    _render_html_to_pdf_reportlab(
+        html_text,
+        pdf_file,
+        summary=summary,
+        highlight_month=highlight_month,
+    )
     if not _is_valid_pdf(pdf_file):
         raise RuntimeError(f"Failed to generate a valid PDF at {pdf_file}")
     return pdf_file

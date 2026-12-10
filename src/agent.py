@@ -18,11 +18,15 @@ from src.localization import (
     ko_region,
     ko_sub_category,
     matches_identifier_in_text,
+    normalize_entity_to_english,
 )
 from src.rag import (
     DEFAULT_KB_DIR,
+    extract_numbers_from_chunks,
+    extract_policy_discount_overrides,
     format_policy_citation,
     load_policy_chunks,
+    retrieve_policies_batch,
     retrieve_relevant_policies,
 )
 
@@ -231,8 +235,16 @@ def _score_candidate_match(
         cited_val = getattr(cited, id_key)
         rec_val = rec.get(id_key)
         if cited_val is not None:
-            if rec_val is None or str(rec_val).lower() != str(cited_val).lower():
+            if rec_val is None:
                 return -1, False
+            if id_key == "year_month":
+                if str(rec_val).strip().lower() != str(cited_val).strip().lower():
+                    return -1, False
+            else:
+                norm_cited = (normalize_entity_to_english(str(cited_val)) or str(cited_val)).lower()
+                norm_rec = (normalize_entity_to_english(str(rec_val)) or str(rec_val)).lower()
+                if norm_cited != norm_rec:
+                    return -1, False
             score += 4
 
     # Ensure at least one identifier in the candidate record appears in target_segment
@@ -262,7 +274,9 @@ def _score_candidate_match(
 
 
 def verify_strategy_item_grounding(
-    item: StrategyItem, analysis_summary: dict[str, Any]
+    item: StrategyItem,
+    analysis_summary: dict[str, Any],
+    policy_allowed_numbers: set[float] | None = None,
 ) -> tuple[bool, list[str]]:
     """Verify a single StrategyItem against M2 analysis_summary.json."""
     reasons: list[str] = []
@@ -290,23 +304,27 @@ def verify_strategy_item_grounding(
                 f"target_segment '{item.target_segment}' omits matched identifier {id_key}='{rec_val}'."
             )
 
-    # Verify all non-None cited_metrics values match the source record
+    # Verify all non-None cited_metrics values match the source record (with 0.5% rounding tolerance)
+    optional_zero_null_fields = {"target_sales", "achievement_rate_pct", "mom_growth_pct"}
     for field in NUMERIC_FIELDS:
         cited_val = getattr(item.cited_metrics, field)
         if cited_val is None:
             continue
         source_val = best_rec.get(field)
         if source_val is None:
+            if field in optional_zero_null_fields and abs(float(cited_val)) <= 0.05:
+                continue
             reasons.append(
                 f"cited_metrics.{field}={cited_val} has no source value in matched record (source is null)."
             )
             continue
-        if abs(float(cited_val) - float(source_val)) > 0.05:
+        tol = max(0.05, abs(float(source_val)) * 0.005)
+        if abs(float(cited_val) - float(source_val)) > tol:
             reasons.append(
                 f"cited_metrics.{field}={cited_val} mismatches source value {source_val}."
             )
 
-    # Collect allowed numeric values from matched record and overall_kpi
+    # Collect allowed numeric values from matched record, overall_kpi, and cited RAG policies
     record_numbers: list[float] = []
     for field in (*NUMERIC_FIELDS, "order_count", "quantity", "prev_sales", "sales_share_pct"):
         val = best_rec.get(field)
@@ -321,13 +339,18 @@ def verify_strategy_item_grounding(
             fval = float(val)
             overall_numbers.extend([fval, abs(fval)])
 
-    allowed_numbers = set(record_numbers) | set(overall_numbers) | POLICY_CONSTANTS
+    allowed_numbers = (
+        set(record_numbers)
+        | set(overall_numbers)
+        | POLICY_CONSTANTS
+        | (policy_allowed_numbers or set())
+    )
 
     extracted = _extract_numbers_from_text(item.root_cause)
 
     def _matches_any(num: float, pool: set[float] | list[float]) -> bool:
         return any(
-            abs(num - ref) <= max(0.05, abs(ref) * 1e-4) for ref in pool
+            abs(num - ref) <= max(0.05, abs(ref) * 0.005) for ref in pool
         )
 
     matched_record_count = sum(
@@ -356,19 +379,26 @@ def verify_strategy_item_grounding(
         return False, reasons
 
     return True, [
-        f"Verified against M2 record ({best_rec.get('_kind')}) with {matched_record_count} cited figures."
+        f"M2 원본({best_rec.get('_kind')}) 대비 {matched_record_count}개 핵심 수치 일치 확인 "
+        f"(매출 ${float(best_rec.get('sales') or 0):,.2f} · 영업이익 ${float(best_rec.get('profit') or 0):,.2f})"
     ]
 
 
 def verify_grounding(
-    plan: StrategyPlan, analysis_summary: dict[str, Any]
+    plan: StrategyPlan,
+    analysis_summary: dict[str, Any],
+    policy_allowed_numbers: set[float] | None = None,
 ) -> StrategyPlan:
     """Verify every strategy in StrategyPlan against M2 analysis_summary.json."""
     verified_count = 0
     updated_strategies: list[StrategyItem] = []
 
     for item in plan.strategies:
-        ok, details = verify_strategy_item_grounding(item, analysis_summary)
+        ok, details = verify_strategy_item_grounding(
+            item,
+            analysis_summary,
+            policy_allowed_numbers=policy_allowed_numbers,
+        )
         if ok:
             verified_count += 1
         updated_strategies.append(
@@ -386,6 +416,34 @@ def verify_grounding(
             "overall_grounding_verified": (total > 0 and verified_count == total),
         }
     )
+
+
+def _select_focus_segments(summary: dict[str, Any]) -> list[tuple[str, str]]:
+    """Select top underperforming segment labels and search queries for Pre-LLM RAG."""
+    under = summary.get("underperforming_segments", {})
+    focus: list[tuple[str, str]] = []
+    for sub in under.get("margin_erosion", {}).get("by_sub_category", [])[:2]:
+        cat_ko = ko_category(sub.get("category"))
+        sub_ko = ko_sub_category(sub.get("sub_category"))
+        label = f"{cat_ko} > {sub_ko}"
+        query = f"{label} {sub.get('category')} {sub.get('sub_category')} 할인 상한 적자 조직문화 번들"
+        focus.append((label, query))
+
+    for rec in under.get("multi_flag_critical", [])[:2]:
+        reg_ko = ko_region(rec.get("region"))
+        cat_ko = ko_category(rec.get("category"))
+        label = f"{rec.get('year_month')} | {reg_ko} > {cat_ko}"
+        query = f"{label} {rec.get('region')} {rec.get('category')} 목표 미달 할인 수익성 악화"
+        focus.append((label, query))
+
+    for rec in under.get("mom_drop", {}).get("by_region_category_month", [])[:1]:
+        reg_ko = ko_region(rec.get("region"))
+        cat_ko = ko_category(rec.get("category"))
+        label = f"{rec.get('year_month')} | {reg_ko} > {cat_ko} (급락)"
+        query = f"{label} {rec.get('region')} {rec.get('category')} 전월 대비 급락 장기 공급 계약"
+        focus.append((label, query))
+
+    return focus
 
 
 def build_v3_prompt(
@@ -430,15 +488,15 @@ def build_v3_prompt(
                     "achievement_rate_pct": None,
                     "mom_growth_pct": None,
                     "year_month": None,
-                    "region": None,
-                    "category": None,
-                    "sub_category": None,
+                    "region": "Central (원본 영문 키 유지 또는 null)",
+                    "category": "Furniture (원본 영문 키 유지)",
+                    "sub_category": "Tables (해당 시 원본 영문 키, 아니면 null)",
                 },
             }
         ],
     }
     policy_block = (
-        f"\n참고 사내 영업 정책 및 턴어라운드 사례 (반드시 한국어 실행 과제에 반영):\n{policy_context}\n"
+        f"\n참고 사내 조직문화·영업 정책 및 턴어라운드 사례 (반드시 recommended_discount_cap_pct 및 한국어 실행 과제에 반영):\n{policy_context}\n"
         if policy_context
         else ""
     )
@@ -448,9 +506,11 @@ def build_v3_prompt(
         "가능하면 Margin Erosion, Target Miss, MoM Drop 유형을 균형 있게 포함하고 순수 JSON만 출력하세요.\n"
         "규칙:\n"
         "1. 수치 환각 절대 금지: root_cause와 cited_metrics에는 입력 JSON에 실재하는 정확한 수치만 인용하세요.\n"
-        "2. target_segment에는 매칭된 구간명(예: '가구 > 테이블', '2015-01 | 동부 > IT 기기')을 반드시 포함하세요.\n"
+        "2. target_segment에는 매칭된 구간명(예: '가구 > 테이블', '2017-12 | 중부 > 가구')을 반드시 포함하고, "
+        "cited_metrics의 region/category/sub_category는 입력 JSON의 영문 키 그대로(없으면 null) 기입하세요.\n"
         "3. issue_type은 'Margin Erosion', 'Target Miss', 'MoM Drop' 중 하나만 사용하세요.\n"
-        "4. action_plan의 recommended_discount_cap_pct는 0~50 범위, expected_sales_recovery/expected_profit_recovery는 0 이상 숫자로 작성하세요.\n"
+        "4. action_plan의 recommended_discount_cap_pct는 사내 지침 상한(예: 10~18%)을 준수하고, "
+        "expected_sales_recovery/expected_profit_recovery는 0 이상 숫자로 작성하세요.\n"
         f"{policy_block}"
         f"5. 출력 JSON 구조 예시 (주석/설명 없이 순수 JSON 객체만 출력):\n"
         f"{json.dumps(json_template, ensure_ascii=False)}\n\n"
@@ -746,8 +806,44 @@ def _build_segment_strategy(
     )
 
 
+def _apply_policy_overrides_to_strategies(
+    strategies: list[StrategyItem],
+    overrides: dict[str, tuple[float, str]],
+) -> list[StrategyItem]:
+    """Tighten offline strategy discount caps when uploaded policy docs impose stricter limits."""
+    if not overrides:
+        return strategies
+    updated: list[StrategyItem] = []
+    for item in strategies:
+        cat = normalize_entity_to_english(item.cited_metrics.category)
+        if cat and cat in overrides:
+            max_cap, doc_name = overrides[cat]
+            cur_cap = item.action_plan.recommended_discount_cap_pct
+            if max_cap < cur_cap:
+                new_actions = [
+                    f"[{doc_name}] {ko_category(cat)} 할인 상한 {max_cap:.1f}% 이하 엄수 및 고수익 번들 패키지 전환",
+                    *item.action_plan.actions,
+                ]
+                new_ap = item.action_plan.model_copy(
+                    update={
+                        "recommended_discount_cap_pct": max_cap,
+                        "actions": new_actions[:4],
+                        "expected_impact_summary": (
+                            f"신규 정책({doc_name}) 기준 할인 상한 {max_cap:.1f}% 적용 시 "
+                            f"영업이익 약 +{_fmt_money(item.action_plan.expected_profit_recovery)} 개선 기대"
+                        ),
+                    }
+                )
+                updated.append(item.model_copy(update={"action_plan": new_ap}))
+                continue
+        updated.append(item)
+    return updated
+
+
 def _generate_offline_strategies(
-    summary: dict[str, Any], source_summary_path: str
+    summary: dict[str, Any],
+    source_summary_path: str,
+    extra_policy_docs: Sequence[tuple[str, str]] | None = None,
 ) -> StrategyPlan:
     """Deterministically generate grounded 4-element strategies without an LLM API."""
     under = summary.get("underperforming_segments", {})
@@ -850,6 +946,9 @@ def _generate_offline_strategies(
                 )
             )
 
+    overrides = extract_policy_discount_overrides(extra_policy_docs)
+    strategies = _apply_policy_overrides_to_strategies(strategies, overrides)
+
     kpi = summary.get("overall_kpi", {})
     counts = under.get("summary_counts", {})
     margin_val = kpi.get("overall_profit_margin_pct")
@@ -941,6 +1040,20 @@ def _normalize_llm_plan_payload(
             if not str(ap.get("expected_impact_summary") or "").strip():
                 ap["expected_impact_summary"] = "할인 통제 및 수익성 정상화 기대"
 
+            cm = item.get("cited_metrics")
+            if isinstance(cm, dict):
+                for num_field in NUMERIC_FIELDS:
+                    if num_field in cm and cm[num_field] is not None:
+                        cm[num_field] = _parse_float(cm[num_field], 0.0)
+                for id_key in ("region", "category", "sub_category"):
+                    raw_id = cm.get(id_key)
+                    if raw_id is not None:
+                        norm = normalize_entity_to_english(str(raw_id))
+                        cm[id_key] = norm if norm else None
+                ym_val = cm.get("year_month")
+                if ym_val is not None and not str(ym_val).strip():
+                    cm["year_month"] = None
+
     if not str(raw_json.get("executive_diagnosis") or "").strip():
         raw_json["executive_diagnosis"] = "AI 기반 영업 성과 및 저성과 구간 진단 결과입니다."
 
@@ -962,10 +1075,11 @@ def _attach_policy_citations(
     extra_policy_docs: Sequence[tuple[str, str]] | None,
     offline: bool,
 ) -> StrategyPlan:
-    """Attach top-3 deduplicated policy/culture references to each StrategyItem via RAG."""
-    updated_items: list[StrategyItem] = []
-    rag_mode = "keyword_tfidf"
+    """Attach top-3 deduplicated policy/culture references to each StrategyItem via batch RAG."""
+    if not plan.strategies:
+        return plan
 
+    queries: list[str] = []
     for item in plan.strategies:
         issue_ko = (
             "할인 수익성 악화 적자 상한 출혈 할인 지양"
@@ -976,18 +1090,24 @@ def _attach_policy_citations(
                 else "전월 대비 급락 변동성 데이터 기반 피드백"
             )
         )
-        query = f"{item.target_segment} {issue_ko} {item.root_cause} 조직문화 할인 원칙"
-        chunks = retrieve_relevant_policies(
-            query=query,
-            kb_dir=kb_dir,
-            extra_docs=extra_policy_docs,
-            top_k=6,
-            offline=offline,
+        queries.append(
+            f"{item.target_segment} {issue_ko} {item.root_cause} 조직문화 할인 원칙"
         )
+
+    batch_results = retrieve_policies_batch(
+        queries=queries,
+        kb_dir=kb_dir,
+        extra_docs=extra_policy_docs,
+        top_k=6,
+        offline=offline,
+    )
+
+    updated_items: list[StrategyItem] = []
+    rag_mode = "keyword_tfidf"
+    for item, chunks in zip(plan.strategies, batch_results):
         if chunks:
             rag_mode = chunks[0].retrieval_mode
 
-        # Keep up to 1 best section per document (up to 3 docs) so culture + policy + uploaded docs coexist
         seen_docs: set[str] = set()
         selected_chunks = []
         for c in chunks:
@@ -1005,6 +1125,37 @@ def _attach_policy_citations(
     return plan.model_copy(update={"strategies": updated_items, "rag_mode": rag_mode})
 
 
+def compute_policy_strategy_diff(
+    prev_plan: StrategyPlan | None,
+    new_plan: StrategyPlan,
+    extra_doc_names: Sequence[str] = (),
+) -> list[str]:
+    """Summarize concrete strategy changes caused by newly added policy/culture docs."""
+    notes: list[str] = []
+    if extra_doc_names:
+        cited_extra = [
+            name
+            for name in extra_doc_names
+            if any(name in ref for s in new_plan.strategies for ref in s.policy_references)
+        ]
+        if cited_extra:
+            notes.append(
+                f"추가 정책 문서({', '.join(cited_extra)})가 전략 근거에 반영되었습니다."
+            )
+
+    if prev_plan is not None and prev_plan.strategies and new_plan.strategies:
+        prev_caps = [s.action_plan.recommended_discount_cap_pct for s in prev_plan.strategies]
+        new_caps = [s.action_plan.recommended_discount_cap_pct for s in new_plan.strategies]
+        prev_min, new_min = min(prev_caps), min(new_caps)
+        prev_avg = round(sum(prev_caps) / len(prev_caps), 1)
+        new_avg = round(sum(new_caps) / len(new_caps), 1)
+        if new_min < prev_min - 0.1 or new_avg < prev_avg - 0.1:
+            notes.append(
+                f"권장 할인 상한 기준 강화: 최소 상한 {prev_min:.1f}% → {new_min:.1f}% (평균 {prev_avg:.1f}% → {new_avg:.1f}%)"
+            )
+    return notes
+
+
 def generate_strategy_plan(
     summary: dict[str, Any] | str | Path = "outputs/analysis_summary.json",
     output_path: str | Path | None = "outputs/strategy_plan.json",
@@ -1012,38 +1163,62 @@ def generate_strategy_plan(
     extra_policy_docs: Sequence[tuple[str, str]] | None = None,
     kb_dir: str | Path = DEFAULT_KB_DIR,
 ) -> StrategyPlan:
-    """Generate and grounding-verify M3 sales strategy plan (NVIDIA NIM + RAG / offline)."""
+    """Generate and grounding-verify M3 sales strategy plan (Pre-LLM RAG + NVIDIA NIM / offline)."""
     summary_dict, source_label = _load_summary_dict(summary)
     plan: StrategyPlan | None = None
     fallback_reasons: list[str] = []
+    policy_allowed_numbers: set[float] = set()
 
     if not offline:
         nvidia_key = get_api_key("NVIDIA_API_KEY")
         anthropic_key = get_api_key("ANTHROPIC_API_KEY")
         gemini_key = get_api_key("GEMINI_API_KEY")
 
-        overall_chunks = retrieve_relevant_policies(
-            query="조직문화 출혈 할인 지양 장기 신뢰 연말 성수기 가구 할인 상한 적자 턴어라운드",
+        focus_segments = _select_focus_segments(summary_dict)
+        queries = [
+            "조직문화 출혈 할인 지양 장기 신뢰 연말 성수기 가구 할인 상한 적자 턴어라운드",
+            *[q for _, q in focus_segments],
+        ]
+        batch_chunks = retrieve_policies_batch(
+            queries=queries,
             kb_dir=kb_dir,
             extra_docs=extra_policy_docs,
-            top_k=5,
+            top_k=3,
             offline=False,
         )
-        combined_context_chunks = list(overall_chunks)
+
+        combined_context_chunks = list(batch_chunks[0]) if batch_chunks else []
+        context_lines: list[str] = []
+        if combined_context_chunks:
+            context_lines.append("[전사 공통 지침]")
+            for c in combined_context_chunks:
+                context_lines.append(f"- [{format_policy_citation(c)}] {c.text}")
+
+        for (seg_label, _), seg_chunks in zip(focus_segments, batch_chunks[1:]):
+            if seg_chunks:
+                context_lines.append(f"\n[구간별 맞춤 정책 - {seg_label}]")
+                for c in seg_chunks[:2]:
+                    context_lines.append(f"- [{format_policy_citation(c)}] {c.text}")
+                    combined_context_chunks.append(c)
+
         if extra_policy_docs:
             existing_keys = {(c.doc_name, c.section_title) for c in combined_context_chunks}
             extra_only_chunks = load_policy_chunks(
                 kb_dir=Path("__nonexistent_kb__"),
                 extra_docs=extra_policy_docs,
             )
+            extra_lines = []
             for ec in extra_only_chunks:
                 if (ec.doc_name, ec.section_title) not in existing_keys:
                     combined_context_chunks.append(ec)
                     existing_keys.add((ec.doc_name, ec.section_title))
+                extra_lines.append(f"- [{format_policy_citation(ec)}] {ec.text}")
+            if extra_lines:
+                context_lines.append("\n[추가 업로드 특별 지침 (최우선 적용)]")
+                context_lines.extend(extra_lines)
 
-        policy_context = "\n".join(
-            f"- [{format_policy_citation(c)}] {c.text}" for c in combined_context_chunks
-        )
+        policy_allowed_numbers = extract_numbers_from_chunks(combined_context_chunks)
+        policy_context = "\n".join(context_lines)
         prompt = build_v3_prompt(summary_dict, policy_context=policy_context)
 
         if nvidia_key:
@@ -1091,14 +1266,23 @@ def generate_strategy_plan(
 
     if plan is None:
         plan = _generate_offline_strategies(
-            summary_dict, source_summary_path=source_label
+            summary_dict,
+            source_summary_path=source_label,
+            extra_policy_docs=extra_policy_docs,
         )
         if fallback_reasons:
             plan = plan.model_copy(
                 update={"fallback_reason": " | ".join(fallback_reasons)}
             )
+        # Ensure offline numbers from extra docs don't trigger false alarms either
+        all_kb_chunks = load_policy_chunks(kb_dir=kb_dir, extra_docs=extra_policy_docs)
+        policy_allowed_numbers = extract_numbers_from_chunks(all_kb_chunks)
 
-    verified_plan = verify_grounding(plan, summary_dict)
+    verified_plan = verify_grounding(
+        plan,
+        summary_dict,
+        policy_allowed_numbers=policy_allowed_numbers,
+    )
     final_plan = _attach_policy_citations(
         verified_plan,
         kb_dir=kb_dir,

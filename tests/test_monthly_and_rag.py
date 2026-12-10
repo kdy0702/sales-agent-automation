@@ -68,7 +68,7 @@ def test_merge_and_deduplicate_sales_batch_and_incremental() -> None:
     assert months_12 == [f"2017-{m:02d}" for m in range(1, 13)]
     assert merged_12["Order Date"].is_monotonic_increasing
 
-    # Fallback deduplication using (Order ID, Product ID) when Row ID is absent
+    # Fallback deduplication using accounting-safe key when Row ID is absent
     df_jan, _ = load_and_validate_sales(files[0])
     df_no_row_id = df_jan.drop(columns=["Row ID"])
     deduped_fallback, stats_fb = merge_and_deduplicate_sales(
@@ -76,7 +76,10 @@ def test_merge_and_deduplicate_sales_batch_and_incremental() -> None:
     )
     assert stats_fb["duplicates_removed"] >= 10
     assert len(deduped_fallback) == len(
-        df_no_row_id.drop_duplicates(subset=["Order ID", "Product ID"], keep="last")
+        df_no_row_id.drop_duplicates(
+            subset=["Order ID", "Product ID", "Sales", "Quantity", "Discount", "Profit"],
+            keep="last",
+        )
     )
 
 

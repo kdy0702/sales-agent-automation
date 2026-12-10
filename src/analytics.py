@@ -172,6 +172,17 @@ def _aggregate_targets_map(
     }
 
 
+def _safe_weighted_discount_pct(df: pd.DataFrame) -> float:
+    """Compute revenue-weighted average discount percentage safely."""
+    if df.empty or "Sales" not in df.columns or "Discount" not in df.columns:
+        return 0.0
+    total_sales = float(df["Sales"].sum())
+    if total_sales > EPS:
+        weighted = float((df["Sales"] * df["Discount"]).sum()) / total_sales
+        return round(weighted * 100.0, 2)
+    return round(float(df["Discount"].mean()) * 100.0, 2)
+
+
 def analyze_sales(
     sales_df: pd.DataFrame,
     targets_df: pd.DataFrame | None = None,
@@ -185,10 +196,14 @@ def analyze_sales(
         targets_df, targets_auto_generated = ensure_targets_for_sales(work, targets_df)
     has_targets = targets_df is not None and not targets_df.empty
 
+    months_count = int(work["Year-Month"].nunique()) if not work.empty else 0
     metadata: dict[str, Any] = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "currency": "USD",
         "targets_auto_generated": targets_auto_generated,
+        "single_month_provisional_target": bool(
+            targets_auto_generated and months_count == 1
+        ),
         "thresholds": {
             "target_achievement_min_pct": TARGET_ACHIEVEMENT_THRESHOLD_PCT,
             "margin_erosion_profit_lt": 0.0,
@@ -218,6 +233,7 @@ def analyze_sales(
                 "total_profit": 0.0,
                 "overall_profit_margin_pct": None,
                 "avg_discount_pct": 0.0,
+                "weighted_avg_discount_pct": 0.0,
                 "total_orders": 0,
                 "total_quantity": 0,
                 "total_target_sales": (
@@ -288,6 +304,7 @@ def analyze_sales(
             safe_profit_margin(total_profit, total_sales), 2
         ),
         "avg_discount_pct": round(avg_discount_raw * 100.0, 2),
+        "weighted_avg_discount_pct": _safe_weighted_discount_pct(work),
         "total_orders": total_orders,
         "total_quantity": total_quantity,
         "total_target_sales": (
@@ -336,6 +353,11 @@ def analyze_sales(
     mom_drop_monthly: list[dict[str, Any]] = []
     prev_month_sales: float | None = None
 
+    monthly_weighted_disc = {
+        str(ym): _safe_weighted_discount_pct(grp)
+        for ym, grp in work.groupby("Year-Month", sort=False)
+    }
+
     for _, row in monthly_agg.iterrows():
         ym = str(row["Year-Month"])
         m_sales = float(row["sales"])
@@ -357,6 +379,9 @@ def analyze_sales(
             "profit": round(m_profit, 2),
             "profit_margin_pct": _round_or_none(margin_pct, 2),
             "avg_discount_pct": round(m_discount * 100.0, 2),
+            "weighted_avg_discount_pct": monthly_weighted_disc.get(
+                ym, round(m_discount * 100.0, 2)
+            ),
             "target_sales": round(m_target, 2) if m_target is not None else None,
             "achievement_rate_pct": _round_or_none(ach_rate, 2),
             "mom_growth_pct": _round_or_none(mom_pct, 2),
@@ -841,6 +866,207 @@ def compute_monthly_closing_view(
             "mom_drop_segment_count": md_cnt,
             "multi_flag_critical_count": mf_cnt,
             "total_alerts_count": tm_cnt + me_cnt + md_cnt,
+        }
+    )
+
+
+def build_loss_drilldown(
+    sales_df: pd.DataFrame, top_n: int = 10
+) -> dict[str, Any]:
+    """Drill down into loss-making orders, States, and customer Segments."""
+    if sales_df.empty:
+        return {"top_loss_orders": [], "by_state_loss": [], "by_segment": []}
+
+    work = _prepare_sales_frame(sales_df)
+    loss_df = work.loc[work["Profit"] < 0].sort_values("Profit", ascending=True).head(top_n)
+
+    top_loss_orders: list[dict[str, Any]] = []
+    for _, row in loss_df.iterrows():
+        od = row.get("Order Date")
+        od_str = od.strftime("%Y-%m-%d") if isinstance(od, pd.Timestamp) else str(od or "")
+        top_loss_orders.append(
+            {
+                "order_id": str(row.get("Order ID", "")),
+                "order_date": od_str,
+                "year_month": str(row.get("Year-Month", "")),
+                "region": str(row.get("Region", "")),
+                "state": str(row.get("State", "")) if "State" in work.columns else "",
+                "city": str(row.get("City", "")) if "City" in work.columns else "",
+                "segment": str(row.get("Segment", "")) if "Segment" in work.columns else "",
+                "customer_name": (
+                    str(row.get("Customer Name", ""))
+                    if "Customer Name" in work.columns
+                    else ""
+                ),
+                "category": str(row.get("Category", "")),
+                "sub_category": str(row.get("Sub-Category", "")),
+                "sales": round(float(row["Sales"]), 2),
+                "discount_pct": round(float(row["Discount"]) * 100.0, 1),
+                "profit": round(float(row["Profit"]), 2),
+            }
+        )
+
+    by_state_loss: list[dict[str, Any]] = []
+    if "State" in work.columns:
+        state_agg = (
+            work.groupby(["Region", "State"], as_index=False)
+            .agg(
+                sales=("Sales", "sum"),
+                profit=("Profit", "sum"),
+                avg_discount=("Discount", "mean"),
+                order_count=("Order ID", "nunique"),
+            )
+            .sort_values("profit", ascending=True)
+        )
+        for _, row in state_agg.head(top_n).iterrows():
+            s_sales = float(row["sales"])
+            s_profit = float(row["profit"])
+            by_state_loss.append(
+                {
+                    "region": str(row["Region"]),
+                    "state": str(row["State"]),
+                    "sales": round(s_sales, 2),
+                    "profit": round(s_profit, 2),
+                    "profit_margin_pct": _round_or_none(
+                        safe_profit_margin(s_profit, s_sales), 2
+                    ),
+                    "avg_discount_pct": round(float(row["avg_discount"]) * 100.0, 2),
+                    "order_count": int(row["order_count"]),
+                }
+            )
+
+    by_segment: list[dict[str, Any]] = []
+    if "Segment" in work.columns:
+        seg_agg = (
+            work.groupby("Segment", as_index=False)
+            .agg(
+                sales=("Sales", "sum"),
+                profit=("Profit", "sum"),
+                avg_discount=("Discount", "mean"),
+                order_count=("Order ID", "nunique"),
+            )
+            .sort_values("sales", ascending=False)
+        )
+        for _, row in seg_agg.iterrows():
+            c_sales = float(row["sales"])
+            c_profit = float(row["profit"])
+            by_segment.append(
+                {
+                    "segment": str(row["Segment"]),
+                    "sales": round(c_sales, 2),
+                    "profit": round(c_profit, 2),
+                    "profit_margin_pct": _round_or_none(
+                        safe_profit_margin(c_profit, c_sales), 2
+                    ),
+                    "avg_discount_pct": round(float(row["avg_discount"]) * 100.0, 2),
+                    "order_count": int(row["order_count"]),
+                }
+            )
+
+    return _sanitize_for_json(
+        {
+            "top_loss_orders": top_loss_orders,
+            "by_state_loss": by_state_loss,
+            "by_segment": by_segment,
+        }
+    )
+
+
+def simulate_discount_cap_impact(
+    sales_df: pd.DataFrame,
+    category_caps_pct: dict[str, float],
+    demand_retention: float = 0.85,
+) -> dict[str, Any]:
+    """Simulate revenue/profit impact if discounts exceeding category caps are capped."""
+    if sales_df.empty:
+        return {
+            "affected_orders": 0,
+            "affected_rows": 0,
+            "current_sales": 0.0,
+            "current_profit": 0.0,
+            "projected_sales": 0.0,
+            "projected_profit": 0.0,
+            "estimated_profit_gain": 0.0,
+            "current_margin_pct": None,
+            "projected_margin_pct": None,
+            "demand_retention_pct": round(demand_retention * 100.0, 1),
+            "by_category": [],
+        }
+
+    retention = max(0.3, min(1.0, float(demand_retention)))
+    caps_frac = {
+        cat: max(0.0, min(0.5, float(pct) / 100.0))
+        for cat, pct in category_caps_pct.items()
+    }
+    work = sales_df.copy()
+    cap_series = work["Category"].map(caps_frac).fillna(0.20)
+    excess_mask = (work["Discount"] > cap_series + EPS) & (work["Discount"] < 0.99)
+
+    gross_price = np.where(
+        excess_mask,
+        work["Sales"] / np.maximum(1.0 - work["Discount"], 0.01),
+        work["Sales"],
+    )
+    cogs = work["Sales"] - work["Profit"]
+
+    work["_sim_sales"] = np.where(
+        excess_mask,
+        gross_price * (1.0 - cap_series) * retention,
+        work["Sales"],
+    )
+    work["_sim_cogs"] = np.where(excess_mask, cogs * retention, cogs)
+    work["_sim_profit"] = work["_sim_sales"] - work["_sim_cogs"]
+
+    cur_sales = float(work["Sales"].sum())
+    cur_profit = float(work["Profit"].sum())
+    proj_sales = float(work["_sim_sales"].sum())
+    proj_profit = float(work["_sim_profit"].sum())
+
+    affected_rows = int(excess_mask.sum())
+    affected_orders = (
+        int(work.loc[excess_mask, "Order ID"].nunique()) if affected_rows > 0 else 0
+    )
+
+    by_category: list[dict[str, Any]] = []
+    for cat, grp in work.groupby("Category", sort=True):
+        c_cur_s = float(grp["Sales"].sum())
+        c_cur_p = float(grp["Profit"].sum())
+        c_proj_s = float(grp["_sim_sales"].sum())
+        c_proj_p = float(grp["_sim_profit"].sum())
+        by_category.append(
+            {
+                "category": str(cat),
+                "cap_pct": round(caps_frac.get(str(cat), 0.20) * 100.0, 1),
+                "affected_rows": int(excess_mask.loc[grp.index].sum()),
+                "current_profit": round(c_cur_p, 2),
+                "projected_profit": round(c_proj_p, 2),
+                "profit_gain": round(c_proj_p - c_cur_p, 2),
+                "current_margin_pct": _round_or_none(
+                    safe_profit_margin(c_cur_p, c_cur_s), 2
+                ),
+                "projected_margin_pct": _round_or_none(
+                    safe_profit_margin(c_proj_p, c_proj_s), 2
+                ),
+            }
+        )
+
+    return _sanitize_for_json(
+        {
+            "affected_orders": affected_orders,
+            "affected_rows": affected_rows,
+            "current_sales": round(cur_sales, 2),
+            "current_profit": round(cur_profit, 2),
+            "projected_sales": round(proj_sales, 2),
+            "projected_profit": round(proj_profit, 2),
+            "estimated_profit_gain": round(proj_profit - cur_profit, 2),
+            "current_margin_pct": _round_or_none(
+                safe_profit_margin(cur_profit, cur_sales), 2
+            ),
+            "projected_margin_pct": _round_or_none(
+                safe_profit_margin(proj_profit, proj_sales), 2
+            ),
+            "demand_retention_pct": round(retention * 100.0, 1),
+            "by_category": by_category,
         }
     )
 
