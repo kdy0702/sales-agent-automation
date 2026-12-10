@@ -17,6 +17,7 @@ NVIDIA_EMBED_MODEL: str = "nvidia/nemotron-3.5-embed-1b"
 NVIDIA_RERANK_URL: str = (
     "https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-rerank-1b/reranking"
 )
+NVIDIA_RAG_TIMEOUT_SECONDS: float = 12.0
 DEFAULT_KB_DIR: Path = Path(__file__).resolve().parent.parent / "knowledge_base"
 
 # In-memory cache keyed by (doc_name, section_title, text) -> embedding vector
@@ -38,6 +39,8 @@ _SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
     ("margin erosion", "discount", "할인", "수익성", "적자", "허수", "상한"),
     ("target miss", "목표", "미달", "달성률"),
     ("mom drop", "급락", "변동성", "전월"),
+    ("조직문화", "문화", "원칙", "출혈", "밀어내기", "장기", "신뢰", "피드백", "company_culture"),
+    ("연말", "성수기", "q4", "4분기", "번들", "묶음", "패키지", "금지"),
 )
 
 
@@ -145,10 +148,23 @@ def _tokenize_with_synonyms(text: str) -> list[str]:
     return tokens
 
 
+def _dedup_chunks(chunks: Sequence[PolicyChunk]) -> list[PolicyChunk]:
+    """Preserve order while deduplicating chunks by (doc_name, section_title)."""
+    seen: set[tuple[str, str]] = set()
+    unique: list[PolicyChunk] = []
+    for chunk in chunks:
+        key = (chunk.doc_name, chunk.section_title)
+        if key not in seen:
+            seen.add(key)
+            unique.append(chunk)
+    return unique
+
+
 def _retrieve_tfidf_fallback(
     query: str,
     chunks: list[PolicyChunk],
     top_k: int = 2,
+    extra_doc_names: set[str] | None = None,
 ) -> list[PolicyChunk]:
     """Pure-Python TF-IDF + keyword cosine retriever fallback."""
     if not chunks:
@@ -156,7 +172,10 @@ def _retrieve_tfidf_fallback(
 
     q_tokens = _tokenize_with_synonyms(query)
     if not q_tokens:
-        return [c.model_copy(update={"retrieval_mode": "keyword_tfidf"}) for c in chunks[:top_k]]
+        return [
+            c.model_copy(update={"retrieval_mode": "keyword_tfidf"})
+            for c in _dedup_chunks(chunks)[:top_k]
+        ]
 
     doc_tokens_list = [_tokenize_with_synonyms(f"{c.doc_name} {c.text}") for c in chunks]
     num_docs = len(doc_tokens_list)
@@ -176,6 +195,7 @@ def _retrieve_tfidf_fallback(
 
     q_vec = _tfidf_vec(q_tokens)
     q_norm = math.sqrt(sum(v * v for v in q_vec.values())) or 1.0
+    extra_names = extra_doc_names or set()
 
     scored: list[PolicyChunk] = []
     for chunk, d_tokens in zip(chunks, doc_tokens_list):
@@ -186,17 +206,19 @@ def _retrieve_tfidf_fallback(
         # Small boost for exact section title keyword hits
         title_lower = chunk.section_title.lower()
         title_bonus = sum(0.05 for t in set(q_tokens) if len(t) >= 2 and t in title_lower)
+        # Prioritize newly uploaded policy docs when relevant
+        extra_bonus = 0.12 if (chunk.doc_name in extra_names and sim > 0.0) else 0.0
         scored.append(
             chunk.model_copy(
                 update={
-                    "score": round(sim + title_bonus, 4),
+                    "score": round(sim + title_bonus + extra_bonus, 4),
                     "retrieval_mode": "keyword_tfidf",
                 }
             )
         )
 
     scored.sort(key=lambda c: c.score, reverse=True)
-    return scored[:top_k]
+    return _dedup_chunks(scored)[:top_k]
 
 
 def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
@@ -210,7 +232,7 @@ def _embed_nvidia_nim(
     texts: list[str],
     input_type: str,
     api_key: str,
-    timeout: float = 10.0,
+    timeout: float = NVIDIA_RAG_TIMEOUT_SECONDS,
 ) -> list[list[float]]:
     """Call NVIDIA NIM embedding endpoint (nvidia/nemotron-3.5-embed-1b)."""
     from openai import OpenAI
@@ -235,7 +257,7 @@ def _rerank_nvidia_nim(
     query: str,
     candidates: list[PolicyChunk],
     api_key: str,
-    timeout: float = 10.0,
+    timeout: float = NVIDIA_RAG_TIMEOUT_SECONDS,
 ) -> list[PolicyChunk]:
     """Call NVIDIA NIM 2nd-stage reranking endpoint."""
     resp = requests.post(
@@ -327,13 +349,19 @@ def retrieve_relevant_policies(
                 reranked = _rerank_nvidia_nim(
                     query=query, candidates=stage1_candidates, api_key=api_key
                 )
-                return reranked[:top_k]
+                return _dedup_chunks(reranked)[:top_k]
             except Exception:
-                return stage1_candidates[:top_k]
+                return _dedup_chunks(stage1_candidates)[:top_k]
         except Exception:
             pass
 
-    return _retrieve_tfidf_fallback(query=query, chunks=chunks, top_k=top_k)
+    extra_doc_names = {name for name, _ in (extra_docs or [])}
+    return _retrieve_tfidf_fallback(
+        query=query,
+        chunks=chunks,
+        top_k=top_k,
+        extra_doc_names=extra_doc_names,
+    )
 
 
 def format_policy_citation(chunk: PolicyChunk) -> str:

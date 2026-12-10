@@ -287,6 +287,11 @@ def generate_executive_report(
             f"<span class='badge badge-info' style='margin-top:4px;margin-right:4px;'>근거 정책: {_esc(ref)}</span>"
             for ref in policy_refs
         )
+        policy_block_html = (
+            f"<div class='sub-metric' style='margin-top:6px;'><strong>조직문화·정책 반영 근거:</strong> {policy_badges}</div>"
+            if policy_badges
+            else ""
+        )
         strategy_rows_html.append(
             "<tr>"
             f"<td class='num'><strong>{st_item.get('priority')}순위</strong></td>"
@@ -296,7 +301,7 @@ def generate_executive_report(
             f"<td><ul class='action-list'>{actions_list}</ul>"
             f"<div class='sub-metric'>권장 할인 상한: <strong>{_fmt_pct(ap.get('recommended_discount_cap_pct'))}</strong> · "
             f"담당: {_esc(localize_segment_text(str(ap.get('owner', ''))))}</div>"
-            f"<div>{policy_badges}</div></td>"
+            f"{policy_block_html}</td>"
             f"<td class='num'>매출액 +{_fmt_money(ap.get('expected_sales_recovery'))}<br>"
             f"영업이익 +{_fmt_money(ap.get('expected_profit_recovery'))}"
             f"<div class='sub-metric'>{_esc(ap.get('expected_impact_summary'))}</div></td>"

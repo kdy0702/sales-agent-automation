@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
@@ -10,7 +11,7 @@ import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 import pandas as pd
 import plotly.express as px
@@ -23,13 +24,14 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.agent import StrategyPlan, generate_strategy_plan, get_api_key
-from src.analytics import analyze_sales
+from src.analytics import analyze_sales, compute_monthly_closing_view
 from src.ingestion import (
     MissingRequiredColumnsError,
     ensure_targets_for_sales,
     ingest_data,
     load_and_validate_sales,
     load_and_validate_targets,
+    merge_and_deduplicate_sales,
     resolve_csv_path,
 )
 from src.localization import (
@@ -41,6 +43,7 @@ from src.localization import (
     ko_sub_category,
     localize_segment_text,
 )
+from src.rag import DEFAULT_KB_DIR
 from src.report_generator import generate_executive_report, generate_pdf_report
 
 DEFAULT_SALES_PATH = resolve_csv_path(PROJECT_ROOT / "data" / "Sample - Superstore.csv")
@@ -133,6 +136,77 @@ def load_uploaded_csv_safely(
                 tmp_path.unlink()
             except OSError:
                 pass
+
+
+def load_and_merge_uploaded_sales(
+    uploaded_files: Sequence[tuple[str, bytes]],
+    existing_df: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame | None, dict[str, Any], list[str], list[str]]:
+    """Validate 1..N uploaded sales CSVs, optionally append to existing_df, and deduplicate."""
+    valid_dfs: list[pd.DataFrame] = []
+    loaded_names: list[str] = []
+    error_messages: list[str] = []
+    total_rows = 0
+    valid_rows = 0
+    dropped_rows = 0
+    warnings: list[str] = []
+
+    for fname, raw_bytes in uploaded_files:
+        df, rep, err = load_uploaded_csv_safely(raw_bytes, fname, kind="sales")
+        if err or df is None:
+            error_messages.append(err or f"'{fname}' 파일을 검증할 수 없습니다.")
+            continue
+        valid_dfs.append(df)
+        loaded_names.append(fname)
+        if rep:
+            total_rows += int(rep.get("total_rows", len(df)))
+            valid_rows += int(rep.get("valid_rows", len(df)))
+            dropped_rows += int(rep.get("dropped_rows", 0))
+            for w in rep.get("warnings", []):
+                warnings.append(f"[{fname}] {w}")
+
+    if not valid_dfs:
+        return None, {
+            "total_rows": total_rows,
+            "valid_rows": valid_rows,
+            "dropped_rows": dropped_rows,
+            "warnings": warnings,
+        }, loaded_names, error_messages
+
+    frames_to_merge = (
+        [existing_df, *valid_dfs]
+        if (existing_df is not None and not existing_df.empty)
+        else valid_dfs
+    )
+    merged_df, dedup_stats = merge_and_deduplicate_sales(frames_to_merge)
+    if dedup_stats["duplicates_removed"] > 0:
+        warnings.append(
+            f"중복 거래 {dedup_stats['duplicates_removed']:,}건을 자동 제거해 총 {dedup_stats['after_rows']:,}건으로 병합했습니다."
+        )
+
+    merged_report: dict[str, Any] = {
+        "total_rows": int(
+            (len(existing_df) if existing_df is not None else 0) + total_rows
+        ),
+        "valid_rows": int(len(merged_df)),
+        "dropped_rows": dropped_rows,
+        "duplicates_removed": dedup_stats["duplicates_removed"],
+        "warnings": warnings,
+    }
+    return merged_df, merged_report, loaded_names, error_messages
+
+
+def _format_loaded_period_label(sales_df: pd.DataFrame, file_names: Sequence[str]) -> str:
+    """Summarize active months range (e.g. '11개월 누적: 2017-01 ~ 2017-11')."""
+    if sales_df.empty or "Year-Month" not in sales_df.columns:
+        return "데이터 없음"
+    months = sorted(sales_df["Year-Month"].astype(str).unique().tolist())
+    if len(months) == 1:
+        period_str = f"단일 월: {months[0]}"
+    else:
+        period_str = f"{len(months)}개월 누적: {months[0]} ~ {months[-1]}"
+    file_info = f"파일 {len(file_names)}개" if file_names else "기본 샘플"
+    return f"{period_str} ({file_info} · {len(sales_df):,}건)"
 
 
 def filter_sales_and_targets(
@@ -384,8 +458,11 @@ def _highlight_numbers_html(text: str) -> str:
     )
 
 
-def _build_monthly_trend_chart(monthly_trend: list[dict[str, Any]]) -> go.Figure:
-    """Create clean Plotly dual-axis Sales vs Target + Profit Margin % chart."""
+def _build_monthly_trend_chart(
+    monthly_trend: list[dict[str, Any]],
+    highlight_month: str | None = None,
+) -> go.Figure:
+    """Create Plotly dual-axis Sales vs Target + Monthly Avg Line + Profit Margin % chart."""
     df = pd.DataFrame(monthly_trend)
     fig = make_subplots(specs=[[{"secondary_y": True}]])
     if df.empty:
@@ -396,13 +473,34 @@ def _build_monthly_trend_chart(monthly_trend: list[dict[str, Any]]) -> go.Figure
         )
         return fig
 
+    avg_sales = float(df["sales"].mean())
+    if highlight_month and highlight_month in set(df["year_month"].astype(str)):
+        bar_colors = [
+            "#0F2744" if str(ym) == highlight_month else "#93C5FD"
+            for ym in df["year_month"]
+        ]
+        bar_line_colors = [
+            "#F59E0B" if str(ym) == highlight_month else "#93C5FD"
+            for ym in df["year_month"]
+        ]
+        bar_line_widths = [
+            2.2 if str(ym) == highlight_month else 0.0 for ym in df["year_month"]
+        ]
+    else:
+        bar_colors = "#2563EB"
+        bar_line_colors = "#2563EB"
+        bar_line_widths = 0.0
+
     fig.add_trace(
         go.Bar(
             x=df["year_month"],
             y=df["sales"],
             name="실제 매출액 ($)",
-            marker_color="#2563EB",
-            opacity=0.86,
+            marker=dict(
+                color=bar_colors,
+                line=dict(color=bar_line_colors, width=bar_line_widths),
+            ),
+            opacity=0.88,
             hovertemplate="연월: %{x}<br>매출액: $%{y:,.0f}<extra></extra>",
         ),
         secondary_y=False,
@@ -432,8 +530,23 @@ def _build_monthly_trend_chart(monthly_trend: list[dict[str, Any]]) -> go.Figure
         ),
         secondary_y=True,
     )
+    fig.add_hline(
+        y=avg_sales,
+        line_dash="dash",
+        line_color="#64748B",
+        line_width=1.5,
+        annotation_text=f"월평균 매출 ${avg_sales:,.0f}",
+        annotation_position="top left",
+        annotation_font=dict(size=11, color="#475569"),
+        secondary_y=False,
+    )
+    chart_title = (
+        f"월별 매출액 · 목표 매출 및 영업이익률 추이 (기준월 강조: {highlight_month})"
+        if highlight_month
+        else "월별 매출액 · 목표 매출 및 영업이익률 추이"
+    )
     fig.update_layout(
-        title=dict(text="월별 매출액 · 목표 매출 및 영업이익률 추이", font=dict(size=15)),
+        title=dict(text=chart_title, font=dict(size=15)),
         hovermode="x unified",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="#FFFFFF",
@@ -648,6 +761,10 @@ def _clear_loaded_data() -> None:
 
     for key in (
         "use_sample_data",
+        "loaded_sales_df",
+        "loaded_file_names",
+        "loaded_validation_report",
+        "sales_uploader_ver",
         "uploaded_sales_bytes",
         "uploaded_sales_name",
         "uploaded_targets_bytes",
@@ -660,6 +777,8 @@ def _clear_loaded_data() -> None:
         "filter_months",
         "filter_regions",
         "filter_categories",
+        "analysis_view_mode",
+        "selected_closing_month",
     ):
         st.session_state.pop(key, None)
 
@@ -820,9 +939,10 @@ def _render_welcome_screen(error_msg: str | None = None) -> None:
 
     _, center_col, _ = st.columns([1, 2.4, 1])
     with center_col:
-        welcome_sales = st.file_uploader(
-            "여기에 영업 실적 CSV 파일을 드래그하거나 선택하세요",
+        welcome_sales_files = st.file_uploader(
+            "여기에 영업 실적 CSV 파일을 1~12개 이상 드래그하거나 선택하세요",
             type=["csv"],
+            accept_multiple_files=True,
             key="welcome_sales_uploader",
         )
         with st.expander("월간 목표 매출 CSV도 함께 업로드하기 (선택)", expanded=False):
@@ -832,16 +952,18 @@ def _render_welcome_screen(error_msg: str | None = None) -> None:
                 key="welcome_targets_uploader",
             )
 
-        if welcome_sales is not None:
-            sales_bytes = welcome_sales.getvalue()
-            s_df, _, s_err = load_uploaded_csv_safely(
-                sales_bytes, welcome_sales.name, kind="sales"
+        if welcome_sales_files:
+            payloads = [(f.name, f.getvalue()) for f in welcome_sales_files]
+            merged_df, merged_rep, loaded_names, err_msgs = load_and_merge_uploaded_sales(
+                payloads, existing_df=None
             )
-            if s_err or s_df is None:
-                st.error(s_err or "업로드된 CSV 파일을 처리할 수 없습니다.")
-            else:
-                st.session_state["uploaded_sales_bytes"] = sales_bytes
-                st.session_state["uploaded_sales_name"] = welcome_sales.name
+            for msg in err_msgs:
+                st.error(msg)
+            if merged_df is not None and not merged_df.empty:
+                st.session_state["loaded_sales_df"] = merged_df
+                st.session_state["loaded_file_names"] = loaded_names
+                st.session_state["loaded_validation_report"] = merged_rep
+                st.session_state["use_sample_data"] = False
                 if welcome_targets is not None:
                     t_bytes = welcome_targets.getvalue()
                     t_df, _, t_err = load_uploaded_csv_safely(
@@ -853,6 +975,8 @@ def _render_welcome_screen(error_msg: str | None = None) -> None:
                         st.session_state["uploaded_targets_bytes"] = t_bytes
                         st.session_state["uploaded_targets_name"] = welcome_targets.name
                 for cache_key in (
+                    "uploaded_sales_bytes",
+                    "uploaded_sales_name",
                     "active_data_signature",
                     "strategy_plan",
                     "report_html",
@@ -861,6 +985,7 @@ def _render_welcome_screen(error_msg: str | None = None) -> None:
                     "filter_months",
                     "filter_regions",
                     "filter_categories",
+                    "selected_closing_month",
                 ):
                     st.session_state.pop(cache_key, None)
                 st.rerun()
@@ -914,14 +1039,17 @@ def main() -> None:
     )
     _inject_custom_css()
 
-    has_uploaded_sales = "uploaded_sales_bytes" in st.session_state
+    has_uploaded_sales = (
+        "loaded_sales_df" in st.session_state
+        or "uploaded_sales_bytes" in st.session_state
+    )
     use_sample = bool(st.session_state.get("use_sample_data", False))
 
     if not has_uploaded_sales and not use_sample:
         with st.sidebar:
             st.header("시작 안내")
             st.info(
-                "중앙 화면에서 영업 실적 CSV를 업로드하거나 "
+                "중앙 화면에서 영업 실적 CSV(1~12개)를 업로드하거나 "
                 "'기본 샘플 데이터로 바로 체험하기'를 눌러 분석을 시작하세요."
             )
             sample_path = resolve_csv_path(DEFAULT_SALES_PATH)
@@ -933,113 +1061,176 @@ def main() -> None:
         _render_welcome_screen()
         return
 
-    # Load active dataset from session_state (uploaded bytes or sample Superstore CSV)
+    # Load active dataset from session_state (uploaded multi/incremental DataFrame or sample Superstore CSV)
     sales_df: pd.DataFrame | None = None
     targets_df: pd.DataFrame | None = None
     validation_report: dict[str, Any] = {}
+    loaded_file_names: list[str] = list(st.session_state.get("loaded_file_names", []))
     source_label = "Sample - Superstore.csv"
+
+    if "loaded_sales_df" in st.session_state:
+        cached_df = st.session_state["loaded_sales_df"]
+        if isinstance(cached_df, pd.DataFrame) and not cached_df.empty:
+            sales_df = cached_df.copy()
+            validation_report = dict(
+                st.session_state.get("loaded_validation_report", {})
+            )
+            source_label = (
+                ", ".join(loaded_file_names)
+                if loaded_file_names
+                else "uploaded_sales.csv"
+            )
+    elif "uploaded_sales_bytes" in st.session_state:
+        s_df, s_rep, s_err = load_uploaded_csv_safely(
+            st.session_state["uploaded_sales_bytes"],
+            st.session_state.get("uploaded_sales_name", "uploaded_sales.csv"),
+            kind="sales",
+        )
+        if s_err or s_df is None:
+            _clear_loaded_data()
+            _render_welcome_screen(error_msg=s_err)
+            return
+        sales_df = s_df
+        validation_report = s_rep or {}
+        source_label = st.session_state.get("uploaded_sales_name", "uploaded_sales.csv")
+        loaded_file_names = [source_label]
+
+    if "uploaded_targets_bytes" in st.session_state:
+        t_df, t_rep, t_err = load_uploaded_csv_safely(
+            st.session_state["uploaded_targets_bytes"],
+            st.session_state.get("uploaded_targets_name", "uploaded_targets.csv"),
+            kind="targets",
+        )
+        if not t_err and t_df is not None:
+            targets_df = t_df
+            if validation_report:
+                validation_report = {
+                    "total_rows": validation_report.get("total_rows", 0),
+                    "valid_rows": validation_report.get("valid_rows", 0),
+                    "dropped_rows": validation_report.get("dropped_rows", 0),
+                    "warnings": list(validation_report.get("warnings", []))
+                    + list((t_rep or {}).get("warnings", [])),
+                    "sales_report": validation_report,
+                    "targets_report": t_rep,
+                }
+
+    if sales_df is None:
+        resolved_sales = resolve_csv_path(DEFAULT_SALES_PATH)
+        resolved_targets = resolve_csv_path(DEFAULT_TARGETS_PATH)
+        if not resolved_sales.exists():
+            _clear_loaded_data()
+            _render_welcome_screen(
+                error_msg="기본 샘플 데이터 파일을 찾을 수 없습니다. CSV 파일을 직접 업로드해 주세요."
+            )
+            return
+        default_targets = resolved_targets if resolved_targets.exists() else None
+        sales_df, fallback_targets, default_report = ingest_data(
+            sales_path=resolved_sales, targets_path=default_targets
+        )
+        if targets_df is None:
+            targets_df = fallback_targets
+        validation_report = default_report
+        source_label = resolved_sales.name
+        loaded_file_names = [resolved_sales.name]
 
     with st.sidebar:
         st.header("데이터 및 분석 설정")
-        st.button(
-            "🏠 초기 화면으로 돌아가기",
+        period_summary = _format_loaded_period_label(sales_df, loaded_file_names)
+        st.markdown(
+            f"<div class='sidebar-stat'><strong>로드 현황:</strong> {html.escape(period_summary)}</div>",
+            unsafe_allow_html=True,
+        )
+        if loaded_file_names:
+            with st.expander(f"로드된 파일 목록 ({len(loaded_file_names)}개)", expanded=False):
+                for fname in loaded_file_names:
+                    st.caption(f"• {fname}")
+
+        btn_c1, btn_c2 = st.columns(2)
+        btn_c1.button(
+            "🏠 초기 화면",
             on_click=_clear_loaded_data,
             use_container_width=True,
             key="back_to_welcome_btn",
         )
+        btn_c2.button(
+            "로드된 데이터 초기화",
+            on_click=_clear_loaded_data,
+            use_container_width=True,
+            key="reset_loaded_data_btn",
+        )
 
-        with st.expander("다른 영업 데이터 파일 업로드하기", expanded=False):
-            uploaded_sales = st.file_uploader(
-                "새 매출 데이터 CSV 업로드", type=["csv"], key="sidebar_sales_uploader"
+        with st.expander("영업 데이터 파일 업로드 · 월별 추가", expanded=False):
+            upload_mode = st.radio(
+                "업로드 방식",
+                ["새로 분석 (일괄 업로드)", "기존 데이터에 월별 파일 추가 (누적 업로드)"],
+                key="sales_upload_mode",
             )
+            uploader_ver = int(st.session_state.get("sales_uploader_ver", 0))
+            uploaded_sales_list = st.file_uploader(
+                "매출 CSV 선택 (1~12개 이상 동시 가능)",
+                type=["csv"],
+                accept_multiple_files=True,
+                key=f"sidebar_sales_uploader_{uploader_ver}",
+            )
+            if uploaded_sales_list and st.button(
+                "업로드 파일 반영하기",
+                type="primary",
+                use_container_width=True,
+                key="apply_sales_upload_btn",
+            ):
+                is_append = "누적" in upload_mode
+                payloads = [(f.name, f.getvalue()) for f in uploaded_sales_list]
+                merged_df, merged_rep, new_names, err_msgs = load_and_merge_uploaded_sales(
+                    payloads,
+                    existing_df=(sales_df if is_append else None),
+                )
+                for msg in err_msgs:
+                    st.error(msg)
+                if merged_df is not None and not merged_df.empty:
+                    if is_append:
+                        combined_names = list(
+                            dict.fromkeys([*loaded_file_names, *new_names])
+                        )
+                    else:
+                        combined_names = list(dict.fromkeys(new_names))
+                    st.session_state["loaded_sales_df"] = merged_df
+                    st.session_state["loaded_file_names"] = combined_names
+                    st.session_state["loaded_validation_report"] = merged_rep
+                    st.session_state["use_sample_data"] = False
+                    st.session_state["sales_uploader_ver"] = uploader_ver + 1
+                    for cache_key in (
+                        "uploaded_sales_bytes",
+                        "uploaded_sales_name",
+                        "active_data_signature",
+                        "strategy_plan",
+                        "report_html",
+                        "report_pdf_bytes",
+                        "filter_years",
+                        "filter_months",
+                        "filter_regions",
+                        "filter_categories",
+                        "selected_closing_month",
+                    ):
+                        st.session_state.pop(cache_key, None)
+                    st.rerun()
+
             uploaded_targets = st.file_uploader(
-                "새 목표 매출 CSV 업로드 (선택)", type=["csv"], key="sidebar_targets_uploader"
+                "새 목표 매출 CSV 업로드 (선택)",
+                type=["csv"],
+                key=f"sidebar_targets_uploader_{uploader_ver}",
             )
-
-        if uploaded_sales is not None:
-            s_bytes = uploaded_sales.getvalue()
-            if s_bytes != st.session_state.get("uploaded_sales_bytes"):
-                s_df, s_rep, s_err = load_uploaded_csv_safely(
-                    s_bytes, uploaded_sales.name, kind="sales"
-                )
-                if s_err:
-                    st.error(s_err)
-                    st.info("기존 분석 데이터를 유지합니다.")
-                else:
-                    st.session_state["uploaded_sales_bytes"] = s_bytes
-                    st.session_state["uploaded_sales_name"] = uploaded_sales.name
-                    st.session_state.pop("filter_years", None)
-                    st.session_state.pop("filter_months", None)
-                    st.session_state.pop("filter_regions", None)
-                    st.session_state.pop("filter_categories", None)
-                    sales_df = s_df
-                    validation_report = s_rep or {}
-
-        if uploaded_targets is not None:
-            t_bytes = uploaded_targets.getvalue()
-            if t_bytes != st.session_state.get("uploaded_targets_bytes"):
-                t_df, t_rep, t_err = load_uploaded_csv_safely(
-                    t_bytes, uploaded_targets.name, kind="targets"
-                )
-                if t_err:
-                    st.error(t_err)
-                else:
-                    st.session_state["uploaded_targets_bytes"] = t_bytes
-                    st.session_state["uploaded_targets_name"] = uploaded_targets.name
-                    targets_df = t_df
-
-        if sales_df is None and "uploaded_sales_bytes" in st.session_state:
-            s_df, s_rep, s_err = load_uploaded_csv_safely(
-                st.session_state["uploaded_sales_bytes"],
-                st.session_state.get("uploaded_sales_name", "uploaded_sales.csv"),
-                kind="sales",
-            )
-            if s_err or s_df is None:
-                _clear_loaded_data()
-                _render_welcome_screen(error_msg=s_err)
-                return
-            sales_df = s_df
-            validation_report = s_rep or {}
-            source_label = st.session_state.get(
-                "uploaded_sales_name", "uploaded_sales.csv"
-            )
-
-        if targets_df is None and "uploaded_targets_bytes" in st.session_state:
-            t_df, t_rep, t_err = load_uploaded_csv_safely(
-                st.session_state["uploaded_targets_bytes"],
-                st.session_state.get("uploaded_targets_name", "uploaded_targets.csv"),
-                kind="targets",
-            )
-            if not t_err and t_df is not None:
-                targets_df = t_df
-                if validation_report:
-                    validation_report = {
-                        "total_rows": validation_report.get("total_rows", 0),
-                        "valid_rows": validation_report.get("valid_rows", 0),
-                        "dropped_rows": validation_report.get("dropped_rows", 0),
-                        "warnings": list(validation_report.get("warnings", []))
-                        + list((t_rep or {}).get("warnings", [])),
-                        "sales_report": validation_report,
-                        "targets_report": t_rep,
-                    }
-
-        if sales_df is None:
-            resolved_sales = resolve_csv_path(DEFAULT_SALES_PATH)
-            resolved_targets = resolve_csv_path(DEFAULT_TARGETS_PATH)
-            if not resolved_sales.exists():
-                _clear_loaded_data()
-                _render_welcome_screen(
-                    error_msg="기본 샘플 데이터 파일을 찾을 수 없습니다. CSV 파일을 직접 업로드해 주세요."
-                )
-                return
-            default_targets = resolved_targets if resolved_targets.exists() else None
-            sales_df, fallback_targets, default_report = ingest_data(
-                sales_path=resolved_sales, targets_path=default_targets
-            )
-            if targets_df is None:
-                targets_df = fallback_targets
-            validation_report = default_report
-            source_label = resolved_sales.name
+            if uploaded_targets is not None:
+                t_bytes = uploaded_targets.getvalue()
+                if t_bytes != st.session_state.get("uploaded_targets_bytes"):
+                    t_df, t_rep, t_err = load_uploaded_csv_safely(
+                        t_bytes, uploaded_targets.name, kind="targets"
+                    )
+                    if t_err:
+                        st.error(t_err)
+                    else:
+                        st.session_state["uploaded_targets_bytes"] = t_bytes
+                        st.session_state["uploaded_targets_name"] = uploaded_targets.name
+                        targets_df = t_df
 
         targets_df, targets_auto_generated = ensure_targets_for_sales(
             sales_df, targets_df
@@ -1110,14 +1301,25 @@ def main() -> None:
             f"거래 항목 <strong>{len(filtered_sales):,}건</strong></div>",
             unsafe_allow_html=True,
         )
-        with st.expander("사내 정책 문서 추가 (.md / .txt)", expanded=False):
+        with st.expander("사내 정책 · 조직문화 문서 (.md / .txt)", expanded=False):
+            builtin_kb_files = (
+                sorted(
+                    p.name
+                    for p in DEFAULT_KB_DIR.iterdir()
+                    if p.is_file() and p.suffix.lower() in (".md", ".txt")
+                )
+                if DEFAULT_KB_DIR.exists()
+                else []
+            )
+            if builtin_kb_files:
+                st.caption("기본 반영 사내 문서: " + ", ".join(builtin_kb_files))
             uploaded_policies = st.file_uploader(
-                "추가 정책/규정 문서 업로드",
+                "추가 정책/조직문화 문서 업로드 (예: q4_profit_guideline.md)",
                 type=["md", "txt"],
                 accept_multiple_files=True,
                 key="sidebar_policy_uploader",
             )
-            if uploaded_policies:
+            if uploaded_policies is not None:
                 st.session_state["extra_policy_docs"] = [
                     (f.name, _decode_policy_bytes(f.getvalue()))
                     for f in uploaded_policies
@@ -1126,7 +1328,8 @@ def main() -> None:
                 "extra_policy_docs", []
             )
             if extra_policy_docs:
-                st.caption(f"추가 반영된 정책 문서: {len(extra_policy_docs)}건")
+                names_joined = ", ".join(name for name, _ in extra_policy_docs)
+                st.caption(f"추가 반영 문서({len(extra_policy_docs)}건): {names_joined}")
 
         st.subheader("AI 전략 · 보고서 실행")
         has_api_key = bool(
@@ -1146,7 +1349,10 @@ def main() -> None:
         filtered_sales, filtered_targets, validation_report=validation_report
     )
 
-    extra_docs_sig = tuple((name, len(txt)) for name, txt in extra_policy_docs)
+    extra_docs_sig = tuple(
+        (name, hashlib.md5(txt.encode("utf-8")).hexdigest()[:8])
+        for name, txt in extra_policy_docs
+    )
     data_signature = (
         source_label,
         len(sales_df),
@@ -1165,6 +1371,7 @@ def main() -> None:
             and not force_refresh
             and not run_strategy_btn
             and DEFAULT_STRATEGY_PATH.exists()
+            and "loaded_sales_df" not in st.session_state
             and "uploaded_sales_bytes" not in st.session_state
             and not extra_policy_docs
             and len(filtered_sales) == len(sales_df)
@@ -1305,6 +1512,36 @@ def main() -> None:
             st.session_state["force_refresh_strategy"] = True
             st.rerun()
 
+    # Dual-View Analysis Scope Control (전체 기간 추이 vs 기준 마감월 선택)
+    available_months = [
+        str(m["year_month"]) for m in summary.get("monthly_trend", [])
+    ]
+    ctrl_c1, ctrl_c2 = st.columns([2.4, 1.6], vertical_alignment="center")
+    with ctrl_c1:
+        view_mode = st.radio(
+            "분석 기준 선택",
+            ["전체 기간 추이", "기준 마감월 선택"],
+            horizontal=True,
+            key="analysis_view_mode",
+        )
+    selected_closing_month: str | None = None
+    with ctrl_c2:
+        if view_mode == "기준 마감월 선택" and available_months:
+            reversed_months = list(reversed(available_months))
+            cur_sel = st.session_state.get("selected_closing_month")
+            if cur_sel not in reversed_months:
+                st.session_state["selected_closing_month"] = reversed_months[0]
+            selected_closing_month = st.selectbox(
+                "기준 마감월 (최신 월 기본)",
+                reversed_months,
+                key="selected_closing_month",
+            )
+        elif available_months:
+            st.caption(
+                f"조회 기간: **{available_months[0]} ~ {available_months[-1]}** "
+                f"({len(available_months)}개월 · 월평균 매출 **${summary['overall_kpi'].get('monthly_avg_sales', 0.0):,.0f}**)"
+            )
+
     # Main 4 Tabs (100% Korean)
     tab1, tab2, tab3, tab4 = st.tabs(
         [
@@ -1324,100 +1561,247 @@ def main() -> None:
     )
 
     with tab1:
-        ach = kpi.get("overall_achievement_rate_pct")
-        margin = kpi.get("overall_profit_margin_pct")
-        ach_tone: Literal["ok", "warn", "danger"] = (
-            "ok"
-            if (ach is not None and ach >= 95.0)
-            else ("warn" if (ach is not None and ach >= 80.0) else "danger")
-        )
-        margin_tone: Literal["ok", "warn", "danger"] = (
-            "ok"
-            if (margin is not None and margin >= 10.0)
-            else ("warn" if (margin is not None and margin >= 5.0) else "danger")
-        )
-        alert_tone: Literal["ok", "warn", "danger"] = (
-            "ok"
-            if counts["multi_flag_critical_count"] == 0
-            else ("warn" if counts["multi_flag_critical_count"] < 20 else "danger")
-        )
+        if view_mode == "기준 마감월 선택" and selected_closing_month:
+            closing = compute_monthly_closing_view(summary, selected_closing_month)
+            c_ach = closing.get("achievement_rate_pct")
+            c_margin = closing.get("profit_margin_pct")
+            c_mom = closing.get("sales_mom_pct")
+            c_vs_avg = closing.get("sales_vs_avg_pct")
+            c_margin_pp = closing.get("profit_margin_mom_pp")
 
-        k1, k2, k3, k4 = st.columns(4)
-        k1.markdown(
-            _render_kpi_card(
-                label="총 매출액",
-                value=f"${kpi['total_sales']:,.2f}",
-                badge_text=f"주문 {kpi['total_orders']:,}건",
-                badge_tone="ok",
-                sub_text=(
-                    f"목표 ${kpi['total_target_sales']:,.0f}"
-                    if kpi.get("total_target_sales") is not None
-                    else ""
-                ),
-            ),
-            unsafe_allow_html=True,
-        )
-        k2.markdown(
-            _render_kpi_card(
-                label="목표 달성률",
-                value=f"{ach:.2f}%" if ach is not None else "산출 불가",
-                badge_text=(
-                    "목표 달성 양호"
-                    if ach_tone == "ok"
-                    else ("목표 근접 주의" if ach_tone == "warn" else "목표 미달 위험")
-                ),
-                badge_tone=ach_tone,
-                sub_text=f"목표 미달 구간 {counts['target_miss_count']}건",
-            ),
-            unsafe_allow_html=True,
-        )
-        k3.markdown(
-            _render_kpi_card(
-                label="총 영업이익 · 영업이익률",
-                value=f"${kpi['total_profit']:,.2f}",
-                badge_text=f"이익률 {margin:.2f}%" if margin is not None else "산출 불가",
-                badge_tone=margin_tone,
-                sub_text=f"평균 할인율 {kpi['avg_discount_pct']:.2f}%",
-            ),
-            unsafe_allow_html=True,
-        )
-        k4.markdown(
-            _render_kpi_card(
-                label="저성과 경고 건수",
-                value=f"{total_alerts:,}건",
-                badge_text=f"복합 위기 {counts['multi_flag_critical_count']}건",
-                badge_tone=alert_tone,
-                sub_text=f"할인 적자 품목 {counts['margin_erosion_sub_category_count']}개",
-            ),
-            unsafe_allow_html=True,
-        )
+            c_ach_tone: Literal["ok", "warn", "danger"] = (
+                "ok"
+                if (c_ach is not None and c_ach >= 95.0)
+                else ("warn" if (c_ach is not None and c_ach >= 80.0) else "danger")
+            )
+            c_margin_tone: Literal["ok", "warn", "danger"] = (
+                "ok"
+                if (c_margin is not None and c_margin >= 10.0)
+                else ("warn" if (c_margin is not None and c_margin >= 5.0) else "danger")
+            )
+            c_alert_tone: Literal["ok", "warn", "danger"] = (
+                "ok"
+                if closing["total_alerts_count"] == 0
+                else ("warn" if closing["multi_flag_critical_count"] == 0 else "danger")
+            )
+            c_sales_tone: Literal["ok", "warn", "danger"] = (
+                "ok"
+                if (c_mom is None or c_mom >= 0.0)
+                else ("warn" if c_mom > -15.0 else "danger")
+            )
 
-        st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
-        col_left, col_right = st.columns([3, 2])
-        with col_left:
-            st.plotly_chart(
-                _build_monthly_trend_chart(summary["monthly_trend"]),
-                use_container_width=True,
-                config=PLOTLY_CONFIG,
+            mom_badge = (
+                f"전월 대비 {c_mom:+.2f}%"
+                if c_mom is not None
+                else "기준 첫 달"
             )
-        with col_right:
-            heatmap_metric = st.radio(
-                "히트맵 분석 지표",
-                ["profit_margin_pct", "achievement_rate_pct", "avg_discount_pct"],
-                format_func=lambda m: {
-                    "profit_margin_pct": "영업이익률 (%)",
-                    "achievement_rate_pct": "목표 달성률 (%)",
-                    "avg_discount_pct": "평균 할인율 (%)",
-                }[m],
-                horizontal=True,
+            vs_avg_txt = (
+                f"월평균 대비 {c_vs_avg:+.1f}%"
+                if c_vs_avg is not None
+                else "월평균 비교"
             )
-            st.plotly_chart(
-                _build_region_category_heatmap(
-                    summary.get("by_region_category", []), metric=heatmap_metric
+            target_sub = (
+                f"목표 ${closing['target_sales']:,.0f}"
+                if closing.get("target_sales") is not None
+                else ""
+            )
+            pp_text = (
+                f" ({c_margin_pp:+.2f}%p)" if c_margin_pp is not None else ""
+            )
+
+            k1, k2, k3, k4 = st.columns(4)
+            k1.markdown(
+                _render_kpi_card(
+                    label=f"당월 매출액 ({selected_closing_month})",
+                    value=f"${closing['sales']:,.2f}",
+                    badge_text=mom_badge,
+                    badge_tone=c_sales_tone,
+                    sub_text=f"{vs_avg_txt} · {target_sub}".strip(" ·"),
                 ),
-                use_container_width=True,
-                config=PLOTLY_CONFIG,
+                unsafe_allow_html=True,
             )
+            k2.markdown(
+                _render_kpi_card(
+                    label=f"당월 목표 달성률 ({selected_closing_month})",
+                    value=f"{c_ach:.2f}%" if c_ach is not None else "산출 불가",
+                    badge_text=(
+                        "목표 달성 양호"
+                        if c_ach_tone == "ok"
+                        else ("목표 근접 주의" if c_ach_tone == "warn" else "목표 미달 위험")
+                    ),
+                    badge_tone=c_ach_tone,
+                    sub_text=f"당월 목표 미달 {closing['target_miss_count']}건",
+                ),
+                unsafe_allow_html=True,
+            )
+            k3.markdown(
+                _render_kpi_card(
+                    label=f"당월 영업이익 · 이익률 ({selected_closing_month})",
+                    value=f"${closing['profit']:,.2f}",
+                    badge_text=(
+                        f"이익률 {c_margin:.2f}%{pp_text}"
+                        if c_margin is not None
+                        else "산출 불가"
+                    ),
+                    badge_tone=c_margin_tone,
+                    sub_text=f"평균 할인율 {closing['avg_discount_pct']:.2f}% · 주문 {closing['order_count']:,}건",
+                ),
+                unsafe_allow_html=True,
+            )
+            k4.markdown(
+                _render_kpi_card(
+                    label=f"당월 저성과 경고 ({selected_closing_month})",
+                    value=f"{closing['total_alerts_count']:,}건",
+                    badge_text=f"복합 위기 {closing['multi_flag_critical_count']}건",
+                    badge_tone=c_alert_tone,
+                    sub_text=(
+                        f"할인 악화 {closing['margin_erosion_segment_count']}건 · "
+                        f"급락 {closing['mom_drop_segment_count']}건"
+                    ),
+                ),
+                unsafe_allow_html=True,
+            )
+
+            st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+            col_left, col_right = st.columns([3, 2])
+            with col_left:
+                st.plotly_chart(
+                    _build_monthly_trend_chart(
+                        summary["monthly_trend"], highlight_month=selected_closing_month
+                    ),
+                    use_container_width=True,
+                    config=PLOTLY_CONFIG,
+                )
+            with col_right:
+                heatmap_metric = st.radio(
+                    "히트맵 분석 지표",
+                    ["profit_margin_pct", "achievement_rate_pct", "avg_discount_pct"],
+                    format_func=lambda m: {
+                        "profit_margin_pct": "영업이익률 (%)",
+                        "achievement_rate_pct": "목표 달성률 (%)",
+                        "avg_discount_pct": "평균 할인율 (%)",
+                    }[m],
+                    horizontal=True,
+                    key="heatmap_metric_closing",
+                )
+                month_sales = filtered_sales.loc[
+                    filtered_sales["Year-Month"].astype(str) == selected_closing_month
+                ].copy()
+                month_targets = (
+                    filtered_targets.loc[
+                        filtered_targets["Year-Month"].astype(str)
+                        == selected_closing_month
+                    ].copy()
+                    if filtered_targets is not None
+                    else None
+                )
+                month_summary = analyze_sales(
+                    month_sales, month_targets, auto_generate_targets=False
+                )
+                st.caption(f"기준 마감월 성과 분포: **{selected_closing_month}**")
+                st.plotly_chart(
+                    _build_region_category_heatmap(
+                        month_summary.get("by_region_category", []), metric=heatmap_metric
+                    ),
+                    use_container_width=True,
+                    config=PLOTLY_CONFIG,
+                )
+        else:
+            ach = kpi.get("overall_achievement_rate_pct")
+            margin = kpi.get("overall_profit_margin_pct")
+            ach_tone: Literal["ok", "warn", "danger"] = (
+                "ok"
+                if (ach is not None and ach >= 95.0)
+                else ("warn" if (ach is not None and ach >= 80.0) else "danger")
+            )
+            margin_tone: Literal["ok", "warn", "danger"] = (
+                "ok"
+                if (margin is not None and margin >= 10.0)
+                else ("warn" if (margin is not None and margin >= 5.0) else "danger")
+            )
+            alert_tone: Literal["ok", "warn", "danger"] = (
+                "ok"
+                if counts["multi_flag_critical_count"] == 0
+                else ("warn" if counts["multi_flag_critical_count"] < 20 else "danger")
+            )
+
+            k1, k2, k3, k4 = st.columns(4)
+            k1.markdown(
+                _render_kpi_card(
+                    label="총 매출액",
+                    value=f"${kpi['total_sales']:,.2f}",
+                    badge_text=f"주문 {kpi['total_orders']:,}건",
+                    badge_tone="ok",
+                    sub_text=(
+                        f"월평균 ${kpi.get('monthly_avg_sales', 0.0):,.0f} · 목표 ${kpi['total_target_sales']:,.0f}"
+                        if kpi.get("total_target_sales") is not None
+                        else f"월평균 ${kpi.get('monthly_avg_sales', 0.0):,.0f}"
+                    ),
+                ),
+                unsafe_allow_html=True,
+            )
+            k2.markdown(
+                _render_kpi_card(
+                    label="목표 달성률",
+                    value=f"{ach:.2f}%" if ach is not None else "산출 불가",
+                    badge_text=(
+                        "목표 달성 양호"
+                        if ach_tone == "ok"
+                        else ("목표 근접 주의" if ach_tone == "warn" else "목표 미달 위험")
+                    ),
+                    badge_tone=ach_tone,
+                    sub_text=f"목표 미달 구간 {counts['target_miss_count']}건",
+                ),
+                unsafe_allow_html=True,
+            )
+            k3.markdown(
+                _render_kpi_card(
+                    label="총 영업이익 · 영업이익률",
+                    value=f"${kpi['total_profit']:,.2f}",
+                    badge_text=f"이익률 {margin:.2f}%" if margin is not None else "산출 불가",
+                    badge_tone=margin_tone,
+                    sub_text=f"평균 할인율 {kpi['avg_discount_pct']:.2f}%",
+                ),
+                unsafe_allow_html=True,
+            )
+            k4.markdown(
+                _render_kpi_card(
+                    label="저성과 경고 건수",
+                    value=f"{total_alerts:,}건",
+                    badge_text=f"복합 위기 {counts['multi_flag_critical_count']}건",
+                    badge_tone=alert_tone,
+                    sub_text=f"할인 적자 품목 {counts['margin_erosion_sub_category_count']}개",
+                ),
+                unsafe_allow_html=True,
+            )
+
+            st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+            col_left, col_right = st.columns([3, 2])
+            with col_left:
+                st.plotly_chart(
+                    _build_monthly_trend_chart(summary["monthly_trend"]),
+                    use_container_width=True,
+                    config=PLOTLY_CONFIG,
+                )
+            with col_right:
+                heatmap_metric = st.radio(
+                    "히트맵 분석 지표",
+                    ["profit_margin_pct", "achievement_rate_pct", "avg_discount_pct"],
+                    format_func=lambda m: {
+                        "profit_margin_pct": "영업이익률 (%)",
+                        "achievement_rate_pct": "목표 달성률 (%)",
+                        "avg_discount_pct": "평균 할인율 (%)",
+                    }[m],
+                    horizontal=True,
+                    key="heatmap_metric_overall",
+                )
+                st.plotly_chart(
+                    _build_region_category_heatmap(
+                        summary.get("by_region_category", []), metric=heatmap_metric
+                    ),
+                    use_container_width=True,
+                    config=PLOTLY_CONFIG,
+                )
 
     with tab2:
         st.markdown(
@@ -1589,7 +1973,7 @@ def main() -> None:
                     <div>{verified_pill}</div>
                   </div>
                   <div class="strategy-cause">
-                    <strong>핵심 원인:</strong> {cause_html}
+                    <strong>① 데이터 기반 AI 진단 (핵심 원인):</strong> {cause_html}
                   </div>
                   <div style="font-size:0.89rem;color:#1E293B;">
                     <strong>권장 실행 과제:</strong>
@@ -1601,7 +1985,7 @@ def main() -> None:
                     (권장 할인 상한 {item.action_plan.recommended_discount_cap_pct:.1f}% · 담당: {owner_ko})<br/>
                     <span style="color:#334155;">{impact_summary}</span>
                   </div>
-                  {f"<div style='margin-top:8px;'>{policy_badges_html}</div>" if policy_badges_html else ""}
+                  {f"<div style='margin-top:8px;font-size:0.82rem;color:#334155;'><strong>② 사내 조직문화·정책 반영 근거:</strong> {policy_badges_html}</div>" if policy_badges_html else ""}
                 </div>
                 """,
                 unsafe_allow_html=True,

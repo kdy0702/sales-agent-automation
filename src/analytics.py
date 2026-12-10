@@ -226,6 +226,8 @@ def analyze_sales(
                     else None
                 ),
                 "overall_achievement_rate_pct": None,
+                "monthly_avg_sales": 0.0,
+                "monthly_avg_profit": 0.0,
                 "date_range": {"start": None, "end": None, "months_count": 0},
             },
             "monthly_trend": [],
@@ -386,6 +388,17 @@ def analyze_sales(
             item["mom_growth_pct"] if item["mom_growth_pct"] is not None else 0.0
         )
     )
+
+    if monthly_trend:
+        overall_kpi["monthly_avg_sales"] = round(
+            sum(float(m["sales"]) for m in monthly_trend) / len(monthly_trend), 2
+        )
+        overall_kpi["monthly_avg_profit"] = round(
+            sum(float(m["profit"]) for m in monthly_trend) / len(monthly_trend), 2
+        )
+    else:
+        overall_kpi["monthly_avg_sales"] = 0.0
+        overall_kpi["monthly_avg_profit"] = 0.0
 
     # 3. Region aggregation
     region_target_map = _aggregate_targets_map(targets_df, ["Region"])
@@ -714,6 +727,122 @@ def analyze_sales(
         },
     }
     return _sanitize_for_json(summary)
+
+
+def compute_monthly_closing_view(
+    summary: dict[str, Any], target_month: str | None = None
+) -> dict[str, Any]:
+    """Extract closing-month KPIs, MoM deltas, vs-average comparisons, and month alerts."""
+    monthly_trend = summary.get("monthly_trend", [])
+    available_months = [str(m["year_month"]) for m in monthly_trend]
+    if not available_months:
+        return {
+            "selected_month": None,
+            "available_months": [],
+            "monthly_avg_sales": 0.0,
+            "monthly_avg_profit": 0.0,
+            "sales": 0.0,
+            "target_sales": None,
+            "achievement_rate_pct": None,
+            "sales_mom_pct": None,
+            "sales_vs_avg_pct": None,
+            "profit": 0.0,
+            "profit_margin_pct": None,
+            "profit_mom_pct": None,
+            "profit_margin_mom_pp": None,
+            "avg_discount_pct": 0.0,
+            "order_count": 0,
+            "target_miss_count": 0,
+            "margin_erosion_segment_count": 0,
+            "mom_drop_segment_count": 0,
+            "multi_flag_critical_count": 0,
+            "total_alerts_count": 0,
+        }
+
+    selected = target_month if (target_month in available_months) else available_months[-1]
+    idx = available_months.index(selected)
+    cur = monthly_trend[idx]
+    prev = monthly_trend[idx - 1] if idx > 0 else None
+
+    monthly_avg_sales = round(
+        sum(float(m["sales"]) for m in monthly_trend) / len(monthly_trend), 2
+    )
+    monthly_avg_profit = round(
+        sum(float(m["profit"]) for m in monthly_trend) / len(monthly_trend), 2
+    )
+
+    sales = float(cur["sales"])
+    profit = float(cur["profit"])
+    profit_margin_pct = cur.get("profit_margin_pct")
+    sales_vs_avg_pct = (
+        _round_or_none(((sales - monthly_avg_sales) / monthly_avg_sales) * 100.0, 2)
+        if monthly_avg_sales > 0
+        else None
+    )
+
+    prev_profit = float(prev["profit"]) if prev is not None else None
+    profit_mom_pct = (
+        _round_or_none(((profit - prev_profit) / abs(prev_profit)) * 100.0, 2)
+        if (prev_profit is not None and abs(prev_profit) > EPS)
+        else None
+    )
+    prev_margin = prev.get("profit_margin_pct") if prev is not None else None
+    profit_margin_mom_pp = (
+        _round_or_none(float(profit_margin_pct) - float(prev_margin), 2)
+        if (profit_margin_pct is not None and prev_margin is not None)
+        else None
+    )
+
+    under = summary.get("underperforming_segments", {})
+    target_miss_list = [
+        r for r in under.get("target_miss", []) if str(r.get("year_month")) == selected
+    ]
+    margin_erosion_list = [
+        r
+        for r in under.get("margin_erosion", {}).get("by_region_category_month", [])
+        if str(r.get("year_month")) == selected
+    ]
+    mom_drop_list = [
+        r
+        for r in under.get("mom_drop", {}).get("by_region_category_month", [])
+        if str(r.get("year_month")) == selected
+    ]
+    multi_flag_list = [
+        r
+        for r in under.get("multi_flag_critical", [])
+        if str(r.get("year_month")) == selected
+    ]
+
+    tm_cnt = len(target_miss_list)
+    me_cnt = len(margin_erosion_list)
+    md_cnt = len(mom_drop_list)
+    mf_cnt = len(multi_flag_list)
+
+    return _sanitize_for_json(
+        {
+            "selected_month": selected,
+            "prev_month": str(prev["year_month"]) if prev is not None else None,
+            "available_months": available_months,
+            "monthly_avg_sales": monthly_avg_sales,
+            "monthly_avg_profit": monthly_avg_profit,
+            "sales": round(sales, 2),
+            "target_sales": cur.get("target_sales"),
+            "achievement_rate_pct": cur.get("achievement_rate_pct"),
+            "sales_mom_pct": cur.get("mom_growth_pct"),
+            "sales_vs_avg_pct": sales_vs_avg_pct,
+            "profit": round(profit, 2),
+            "profit_margin_pct": profit_margin_pct,
+            "profit_mom_pct": profit_mom_pct,
+            "profit_margin_mom_pp": profit_margin_mom_pp,
+            "avg_discount_pct": float(cur.get("avg_discount_pct") or 0.0),
+            "order_count": int(cur.get("order_count") or 0),
+            "target_miss_count": tm_cnt,
+            "margin_erosion_segment_count": me_cnt,
+            "mom_drop_segment_count": md_cnt,
+            "multi_flag_critical_count": mf_cnt,
+            "total_alerts_count": tm_cnt + me_cnt + md_cnt,
+        }
+    )
 
 
 def save_analysis_summary(

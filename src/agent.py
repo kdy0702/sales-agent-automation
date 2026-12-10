@@ -22,6 +22,7 @@ from src.localization import (
 from src.rag import (
     DEFAULT_KB_DIR,
     format_policy_citation,
+    load_policy_chunks,
     retrieve_relevant_policies,
 )
 
@@ -961,27 +962,42 @@ def _attach_policy_citations(
     extra_policy_docs: Sequence[tuple[str, str]] | None,
     offline: bool,
 ) -> StrategyPlan:
-    """Attach top-2 grounded policy references to each StrategyItem via RAG."""
+    """Attach top-3 deduplicated policy/culture references to each StrategyItem via RAG."""
     updated_items: list[StrategyItem] = []
     rag_mode = "keyword_tfidf"
 
     for item in plan.strategies:
         issue_ko = (
-            "할인 수익성 악화 적자 상한"
+            "할인 수익성 악화 적자 상한 출혈 할인 지양"
             if item.issue_type == "Margin Erosion"
-            else ("목표 미달 달성률" if item.issue_type == "Target Miss" else "전월 대비 급락 변동성")
+            else (
+                "목표 미달 달성률 장기 고객 신뢰"
+                if item.issue_type == "Target Miss"
+                else "전월 대비 급락 변동성 데이터 기반 피드백"
+            )
         )
-        query = f"{item.target_segment} {issue_ko} {item.root_cause}"
+        query = f"{item.target_segment} {issue_ko} {item.root_cause} 조직문화 할인 원칙"
         chunks = retrieve_relevant_policies(
             query=query,
             kb_dir=kb_dir,
             extra_docs=extra_policy_docs,
-            top_k=2,
+            top_k=6,
             offline=offline,
         )
         if chunks:
             rag_mode = chunks[0].retrieval_mode
-        citations = [format_policy_citation(c) for c in chunks]
+
+        # Keep up to 1 best section per document (up to 3 docs) so culture + policy + uploaded docs coexist
+        seen_docs: set[str] = set()
+        selected_chunks = []
+        for c in chunks:
+            if c.doc_name not in seen_docs:
+                seen_docs.add(c.doc_name)
+                selected_chunks.append(c)
+            if len(selected_chunks) >= 3:
+                break
+
+        citations = [format_policy_citation(c) for c in selected_chunks]
         updated_items.append(
             item.model_copy(update={"policy_references": citations})
         )
@@ -1007,14 +1023,26 @@ def generate_strategy_plan(
         gemini_key = get_api_key("GEMINI_API_KEY")
 
         overall_chunks = retrieve_relevant_policies(
-            query="할인 상한 적자 가구 테이블 중부 동부 남부 목표 미달 턴어라운드",
+            query="조직문화 출혈 할인 지양 장기 신뢰 연말 성수기 가구 할인 상한 적자 턴어라운드",
             kb_dir=kb_dir,
             extra_docs=extra_policy_docs,
-            top_k=4,
+            top_k=5,
             offline=False,
         )
+        combined_context_chunks = list(overall_chunks)
+        if extra_policy_docs:
+            existing_keys = {(c.doc_name, c.section_title) for c in combined_context_chunks}
+            extra_only_chunks = load_policy_chunks(
+                kb_dir=Path("__nonexistent_kb__"),
+                extra_docs=extra_policy_docs,
+            )
+            for ec in extra_only_chunks:
+                if (ec.doc_name, ec.section_title) not in existing_keys:
+                    combined_context_chunks.append(ec)
+                    existing_keys.add((ec.doc_name, ec.section_title))
+
         policy_context = "\n".join(
-            f"- [{format_policy_citation(c)}] {c.text}" for c in overall_chunks
+            f"- [{format_policy_citation(c)}] {c.text}" for c in combined_context_chunks
         )
         prompt = build_v3_prompt(summary_dict, policy_context=policy_context)
 

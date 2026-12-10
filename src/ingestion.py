@@ -462,6 +462,52 @@ def ensure_targets_for_sales(
     return merged, True
 
 
+def merge_and_deduplicate_sales(
+    dfs: Sequence[pd.DataFrame],
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Merge multiple sales DataFrames, deduplicate rows, and sort by Order Date."""
+    valid_dfs = [df.copy() for df in dfs if df is not None and not df.empty]
+    if not valid_dfs:
+        return pd.DataFrame(), {
+            "before_rows": 0,
+            "after_rows": 0,
+            "duplicates_removed": 0,
+        }
+
+    combined = pd.concat(valid_dfs, ignore_index=True)
+    combined["Order Date"] = pd.to_datetime(combined["Order Date"], errors="coerce")
+    combined = combined.loc[combined["Order Date"].notna()].copy()
+    combined["Year-Month"] = combined["Order Date"].dt.to_period("M").astype(str)
+    if "Profit_Margin" not in combined.columns and "Sales" in combined.columns and "Profit" in combined.columns:
+        combined["Profit_Margin"] = np.where(
+            combined["Sales"] > 0,
+            (combined["Profit"] / combined["Sales"]) * 100.0,
+            np.nan,
+        )
+
+    before_rows = int(len(combined))
+    if "Row ID" in combined.columns and combined["Row ID"].notna().all():
+        dedup_cols = ["Row ID"]
+    elif "Order ID" in combined.columns and "Product ID" in combined.columns:
+        dedup_cols = ["Order ID", "Product ID"]
+    else:
+        dedup_cols = [c for c in REQUIRED_SALES_COLUMNS if c in combined.columns]
+
+    deduped = combined.drop_duplicates(subset=dedup_cols, keep="last").copy()
+    sort_cols = [c for c in ("Order Date", "Row ID", "Order ID") if c in deduped.columns]
+    if sort_cols:
+        deduped = deduped.sort_values(sort_cols).reset_index(drop=True)
+    else:
+        deduped = deduped.reset_index(drop=True)
+
+    after_rows = int(len(deduped))
+    return deduped, {
+        "before_rows": before_rows,
+        "after_rows": after_rows,
+        "duplicates_removed": int(before_rows - after_rows),
+    }
+
+
 def ingest_data(
     sales_path: str | Path = "data/Sample - Superstore.csv",
     targets_path: str | Path | None = "data/monthly_targets.csv",
