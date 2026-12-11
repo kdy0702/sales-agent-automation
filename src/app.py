@@ -299,12 +299,7 @@ def _inject_custom_css() -> None:
           .chat-rail-title {
             font-size: 0.98rem;
             font-weight: 800;
-            margin: 0 0 3px 0;
-          }
-          .chat-rail-sub {
-            font-size: 0.76rem;
-            color: #DBEAFE;
-            line-height: 1.4;
+            margin: 0;
           }
           header[data-testid="stHeader"] {
             background: rgba(248, 250, 252, 0.92);
@@ -893,17 +888,10 @@ def _render_sales_chatbot_panel(
     """Render docked right-side Sales Rep Assistant Chatbot (ready on welcome & active views)."""
     import streamlit as st
 
-    has_sales = bool(summary and summary.get("overall_kpi"))
-    mode_desc = (
-        "사내 아카이브 8종 · 현재 실적 데이터 연동"
-        if has_sales
-        else "사내 아카이브 8종 즉시 조회 가능 (CSV 업로드 전)"
-    )
     st.markdown(
-        f"<div class='chat-rail-header'>"
-        f"<div class='chat-rail-title'>💬 Superstore 세일즈 어시스턴트</div>"
-        f"<div class='chat-rail-sub'>{html.escape(mode_desc)} · 규정 외 임의 답변 차단</div>"
-        f"</div>",
+        "<div class='chat-rail-header'>"
+        "<div class='chat-rail-title'>💬 Superstore 세일즈 어시스턴트</div>"
+        "</div>",
         unsafe_allow_html=True,
     )
 
@@ -1091,6 +1079,10 @@ def _render_welcome_screen(
             type=["csv"],
             accept_multiple_files=True,
             key="welcome_sales_uploader",
+            help=(
+                "필수 컬럼: Order ID, Order Date, Region, Category, Sub-Category, "
+                "Sales, Quantity, Discount, Profit"
+            ),
         )
         with st.expander("월간 목표 매출 CSV도 함께 업로드하기 (선택)", expanded=False):
             welcome_targets = st.file_uploader(
@@ -1167,11 +1159,6 @@ def _render_welcome_screen(
                 ):
                     st.session_state.pop(cache_key, None)
                 st.rerun()
-
-        st.caption(
-            "필수 컬럼: `Order ID`, `Order Date`, `Region`, `Category`, `Sub-Category`, "
-            "`Sales`, `Quantity`, `Discount`, `Profit`"
-        )
 
     with right_chat:
         _render_sales_chatbot_panel(
