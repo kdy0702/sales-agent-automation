@@ -942,27 +942,35 @@ def _render_sales_chatbot_panel(
             }
         ]
 
-    qc1, qc2 = st.columns(2)
     clicked_quick_q: str | None = None
-    if qc1.button(
-        "📌 테이블 22% 할인·승인", use_container_width=True, key=f"{key_prefix}_qq0"
-    ):
-        clicked_quick_q = SALES_REP_QUICK_QUESTIONS[0]
-    if qc2.button(
-        "📦 테이블 대안 번들 추천", use_container_width=True, key=f"{key_prefix}_qq1"
-    ):
-        clicked_quick_q = SALES_REP_QUICK_QUESTIONS[1]
-
-    qc3, qc4, qc5 = st.columns([1.4, 1.4, 0.9])
-    if qc3.button(
-        "🗣️ 경쟁사 25% 대응 멘트", use_container_width=True, key=f"{key_prefix}_qq2"
-    ):
-        clicked_quick_q = SALES_REP_QUICK_QUESTIONS[2]
-    if qc4.button(
-        "🛡️ 출혈할인·전결권 기준", use_container_width=True, key=f"{key_prefix}_qq3"
-    ):
-        clicked_quick_q = SALES_REP_QUICK_QUESTIONS[3]
-    if qc5.button("초기화", use_container_width=True, key=f"{key_prefix}_qq_clear"):
+    qp_exp_col, qp_clr_col = st.columns([3.6, 1.0], vertical_alignment="top")
+    with qp_exp_col:
+        with st.expander("💡 자주 묻는 질문 예시", expanded=False):
+            if st.button(
+                f"📌 {SALES_REP_QUICK_QUESTIONS[0]}",
+                use_container_width=True,
+                key=f"{key_prefix}_qq0",
+            ):
+                clicked_quick_q = SALES_REP_QUICK_QUESTIONS[0]
+            if st.button(
+                f"📦 {SALES_REP_QUICK_QUESTIONS[1]}",
+                use_container_width=True,
+                key=f"{key_prefix}_qq1",
+            ):
+                clicked_quick_q = SALES_REP_QUICK_QUESTIONS[1]
+            if st.button(
+                f"🗣️ {SALES_REP_QUICK_QUESTIONS[2]}",
+                use_container_width=True,
+                key=f"{key_prefix}_qq2",
+            ):
+                clicked_quick_q = SALES_REP_QUICK_QUESTIONS[2]
+            if st.button(
+                f"🛡️ {SALES_REP_QUICK_QUESTIONS[3]}",
+                use_container_width=True,
+                key=f"{key_prefix}_qq3",
+            ):
+                clicked_quick_q = SALES_REP_QUICK_QUESTIONS[3]
+    if qp_clr_col.button("초기화", use_container_width=True, key=f"{key_prefix}_qq_clear"):
         st.session_state.pop("sales_chat_messages", None)
         st.rerun()
 
@@ -1819,10 +1827,8 @@ def main() -> None:
     report_html: str = st.session_state.get("report_html", "")
     report_pdf_bytes: bytes | None = st.session_state.get("report_pdf_bytes")
 
-    # Single-row Superstore Sales Pulse Header + Chatbot toggle + 1-click PDF/HTML downloads
-    hdr_left, hdr_chat, hdr_pdf, hdr_html = st.columns(
-        [4.1, 1.1, 1.7, 1.2], vertical_alignment="center"
-    )
+    # Single-row Superstore Sales Pulse Header + Chatbot toggle (downloads live in Tab 4)
+    hdr_left, hdr_chat = st.columns([5.2, 1.3], vertical_alignment="center")
     with hdr_left:
         st.markdown(
             f"<div class='brand-lockup'>{_render_superstore_logo_svg(compact=True)}"
@@ -1834,37 +1840,6 @@ def main() -> None:
         )
     with hdr_chat:
         show_chatbot = st.toggle("💬 세일즈 챗봇", value=True, key="dock_chatbot_toggle")
-    with hdr_pdf:
-        if report_pdf_bytes:
-            pdf_dl_name = (
-                f"executive_sales_report_{pre_selected_month}.pdf"
-                if pre_selected_month
-                else "executive_sales_report.pdf"
-            )
-            st.download_button(
-                label="임원 보고서 PDF 다운로드",
-                data=report_pdf_bytes,
-                file_name=pdf_dl_name,
-                mime="application/pdf",
-                type="primary",
-                use_container_width=True,
-                key="hdr_pdf_dl",
-            )
-    with hdr_html:
-        if report_html:
-            html_dl_name = (
-                f"executive_sales_report_{pre_selected_month}.html"
-                if pre_selected_month
-                else "executive_sales_report.html"
-            )
-            st.download_button(
-                label="HTML 다운로드",
-                data=report_html,
-                file_name=html_dl_name,
-                mime="text/html",
-                use_container_width=True,
-                key="hdr_html_dl",
-            )
 
     # Real-Time Session Analysis Status Strip + Refresh button (P0-2)
     live_status = st.session_state.get("last_analysis_status")

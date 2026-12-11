@@ -377,6 +377,7 @@ _RAW_METRIC_KO: dict[str, str] = {
     "mom_drop": "전월 대비 급락",
     "target_miss": "목표 미달",
     "margin_erosion": "할인 수익성 악화",
+    "flag_count": "저성과 경고 항목 수",
 }
 
 

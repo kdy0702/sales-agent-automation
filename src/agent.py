@@ -241,6 +241,16 @@ def _score_candidate_match(
         rec_val = rec.get(id_key)
         if cited_val is not None:
             if rec_val is None:
+                if (
+                    id_key == "sub_category"
+                    and rec.get("_kind") == "segment_month"
+                    and cited.year_month is not None
+                    and cited.region is not None
+                    and cited.category is not None
+                    and not matches_identifier_in_text(str(cited_val), item.target_segment)
+                ):
+                    score -= 1
+                    continue
                 return -1, False
             if id_key == "year_month":
                 if str(rec_val).strip().lower() != str(cited_val).strip().lower():
@@ -331,7 +341,15 @@ def verify_strategy_item_grounding(
 
     # Collect allowed numeric values from matched record, overall_kpi, and cited RAG policies
     record_numbers: list[float] = []
-    for field in (*NUMERIC_FIELDS, "order_count", "quantity", "prev_sales", "sales_share_pct"):
+    for field in (
+        *NUMERIC_FIELDS,
+        "order_count",
+        "quantity",
+        "prev_sales",
+        "sales_share_pct",
+        "weighted_avg_discount_pct",
+        "flag_count",
+    ):
         val = best_rec.get(field)
         if val is not None:
             fval = float(val)
@@ -344,9 +362,26 @@ def verify_strategy_item_grounding(
             fval = float(val)
             overall_numbers.extend([fval, abs(fval)])
 
+    # Also allow verified M2 sub-category numbers belonging to the same category (real M2 figures only)
+    same_cat_sub_numbers: list[float] = []
+    matched_cat = best_rec.get("category")
+    if matched_cat:
+        for sub_rec in (
+            analysis_summary.get("underperforming_segments", {})
+            .get("margin_erosion", {})
+            .get("by_sub_category", [])
+        ):
+            if sub_rec.get("category") == matched_cat:
+                for field in (*NUMERIC_FIELDS, "order_count", "quantity"):
+                    sval = sub_rec.get(field)
+                    if sval is not None:
+                        fval = float(sval)
+                        same_cat_sub_numbers.extend([fval, abs(fval)])
+
     allowed_numbers = (
         set(record_numbers)
         | set(overall_numbers)
+        | set(same_cat_sub_numbers)
         | POLICY_CONSTANTS
         | (policy_allowed_numbers or set())
     )
@@ -512,8 +547,9 @@ def build_v3_prompt(
         "규칙:\n"
         "1. 수치 환각 절대 금지: root_cause와 cited_metrics에는 입력 JSON에 실재하는 정확한 수치만 인용하세요.\n"
         "2. target_segment에는 매칭된 구간명(예: '가구 > 테이블', '2017-12 | 중부 > 가구')을 반드시 포함하고, "
-        "cited_metrics의 region/category/sub_category는 입력 JSON의 영문 키 그대로(없으면 null) 기입하세요.\n"
-        "3. issue_type은 'Margin Erosion', 'Target Miss', 'MoM Drop' 중 하나만 사용하세요.\n"
+        "cited_metrics의 region/category/sub_category는 입력 JSON의 영문 키 그대로(월별 권역·카테고리 구간이면 sub_category는 반드시 null) 기입하세요.\n"
+        "3. issue_type은 'Margin Erosion', 'Target Miss', 'MoM Drop' 중 하나만 사용하며, "
+        "root_cause 문장에는 avg_discount_pct·mom_growth_pct·flag_count 같은 영문 변수명 대신 자연스러운 한국어를 사용하세요.\n"
         "4. action_plan의 recommended_discount_cap_pct는 사내 지침 상한(기본 가구 15%/사무용품 20%/IT 기기 18%, 특별 지침 발령 시 더 낮은 상한 우선 적용)을 절대 초과할 수 없으며, "
         "모든 권장 실행 과제와 번들 조합·승인 절차는 반드시 아래 제공된 사내 아카이브 문서와 지식 그래프 실측 번들에 근거해 작성하세요(사내 규정에 없는 임의 제도·승인권자 창작 금지).\n"
         f"{policy_block}"
@@ -1329,6 +1365,8 @@ def generate_strategy_plan(
             context_lines.append(graph_context)
 
         policy_allowed_numbers = extract_numbers_from_chunks(combined_context_chunks)
+        if graph_context:
+            policy_allowed_numbers |= {abs(n) for n in _extract_numbers_from_text(graph_context)} | set(_extract_numbers_from_text(graph_context))
         policy_context = "\n".join(context_lines)
         prompt = build_v3_prompt(summary_dict, policy_context=policy_context)
 

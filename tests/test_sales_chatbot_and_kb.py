@@ -176,3 +176,66 @@ def test_sales_rep_chatbot_works_on_welcome_screen_before_csv_upload() -> None:
     assert res["in_scope"] is True
     assert "10.0%" in res["answer"] or "10%" in res["answer"]
     assert any(DEMO_PDF_PATH.name in c for c in res["citations"])
+
+
+def test_segment_month_grounding_tolerates_stray_subcategory_hint() -> None:
+    from src.agent import ActionPlan, CitedMetrics, StrategyItem, verify_grounding
+    from src.ingestion import merge_and_deduplicate_sales
+    from src.localization import localize_segment_text
+
+    frames = [load_and_validate_sales(f)[0] for f in sorted(MONTHLY_ERP_DIR.glob("sales_2017_*.csv"))[:8]]
+    merged, _ = merge_and_deduplicate_sales(frames)
+    summary = analyze_sales(merged, targets_df=None)
+    feb_central = next(
+        r
+        for r in summary["underperforming_segments"]["multi_flag_critical"]
+        if r["year_month"] == "2017-02"
+        and r["region"] == "Central"
+        and r["category"] == "Furniture"
+    )
+    plan = StrategyPlan(
+        generated_at="2026-12-11T00:00:00+00:00",
+        execution_mode="online_nvidia_nim",
+        prompt_version="v3",
+        source_summary_path="in_memory",
+        overall_grounding_verified=False,
+        verified_count=0,
+        total_strategies=1,
+        executive_diagnosis="진단",
+        strategies=[
+            StrategyItem(
+                priority=1,
+                target_segment="2017-02 | Central > Furniture",
+                issue_type="Margin Erosion",
+                root_cause=(
+                    f"2017-02 중부 가구 평균 할인율 {feb_central['avg_discount_pct']}%, "
+                    f"영업이익률 {feb_central['profit_margin_pct']}% 기록"
+                ),
+                action_plan=ActionPlan(
+                    actions=["가구 할인 상한 10% 적용"],
+                    recommended_discount_cap_pct=10.0,
+                    owner="중부 권역 영업팀",
+                    expected_sales_recovery=2000.0,
+                    expected_profit_recovery=500.0,
+                    expected_impact_summary="마진 회복",
+                ),
+                cited_metrics=CitedMetrics(
+                    sales=feb_central["sales"],
+                    profit=feb_central["profit"],
+                    profit_margin_pct=feb_central["profit_margin_pct"],
+                    avg_discount_pct=feb_central["avg_discount_pct"],
+                    target_sales=feb_central["target_sales"],
+                    achievement_rate_pct=feb_central["achievement_rate_pct"],
+                    mom_growth_pct=feb_central["mom_growth_pct"],
+                    year_month="2017-02",
+                    region="Central",
+                    category="Furniture",
+                    sub_category="Tables",  # stray LLM hint on segment_month grain
+                ),
+            )
+        ],
+    )
+    checked = verify_grounding(plan, summary)
+    assert checked.overall_grounding_verified is True
+    assert checked.strategies[0].grounding_verified is True
+    assert localize_segment_text("flag_count 3") == "저성과 경고 항목 수 3"
