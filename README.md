@@ -1,6 +1,6 @@
 # Superstore Sales Pulse (Enterprise Sales Intelligence & Policy Copilot)
 
-> **Superstore 매출·목표 데이터를 Python(M1~M2)으로 100% 결정론적 검증·집계한 뒤, 2단계 NVIDIA RAG + Neo4j Sales Knowledge Graph + 수치 환각 검증(`verify_grounding`)이 결합된 AI 전략 에이전트(M3)와 임원 보고서·5-Tab 대시보드(M4)까지 한 번에 자동화하는 기업 월간 영업성과 분석 시스템입니다.**
+월간 영업 실적 진단부터 사내 내규 기반 AI 영업 전략 수립, 임원 보고서(PDF) 자동 생성, 현장 세일즈 어시스턴트 코칭까지 한 번에 제공하는 엔터프라이즈 영업 인텔리전스 플랫폼입니다.
 
 ---
 
@@ -56,9 +56,9 @@ streamlit run src/app.py
 
 ---
 
-## 3. 문서 및 산출물 위치 (루브릭 매핑)
+## 3. 문서 및 프로젝트 구성 안내
 
-| 영역 / 루브릭 항목 | 산출물 경로 | 핵심 내용 |
+| 영역 | 산출물 경로 | 핵심 내용 |
 |---|---|---|
 | **제품 요구사항 정의서 (PRD)** | [docs/PRD.md](docs/PRD.md) | 월말 마감 4대 병목, To-Be KPI 4종, 페르소나, 기능/비기능 요구사항 |
 | **기술 설계 명세서 (TRD)** | [docs/TRD.md](docs/TRD.md) | M1~M5 모듈 경계, Neo4j Graph 스키마, 입출력 JSON 스키마, 예외 처리 |

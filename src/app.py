@@ -1500,6 +1500,9 @@ def main() -> None:
         page_title="Superstore Sales Pulse",
         page_icon="🔷",
         layout="wide",
+        menu_items={
+            "About": "Superstore Sales Pulse — 영업 실적 진단, 사내 내규 기반 AI 영업 전략 및 세일즈 어시스턴트 플랫폼"
+        },
     )
     _inject_custom_css()
 
