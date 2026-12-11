@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any, Sequence
 
 import pandas as pd
@@ -10,6 +11,28 @@ import plotly.graph_objects as go
 
 from src.localization import ko_category, ko_region, ko_sub_category
 from src.rag import extract_policy_discount_overrides
+
+
+def _load_dotenv_once() -> None:
+    """Populate os.environ from project-root .env without overriding existing vars."""
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    if not env_path.exists():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+    except OSError:
+        pass
+
+
+_load_dotenv_once()
 
 
 def get_neo4j_config() -> dict[str, str]:
