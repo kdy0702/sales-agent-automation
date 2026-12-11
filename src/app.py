@@ -318,24 +318,18 @@ def _inject_custom_css() -> None:
             display: inline-block;
             flex-shrink: 0;
           }
-          .chat-rail-tag {
-            font-size: 0.70rem;
-            font-weight: 600;
-            color: #DBEAFE;
-            background: rgba(255, 255, 255, 0.14);
-            padding: 2px 8px;
-            border-radius: 999px;
-            white-space: nowrap;
-          }
           /* Compact, proportionate typography inside right-rail chatbot bubbles */
           [data-testid="stChatMessage"] {
-            padding: 0.62rem 0.78rem !important;
-            margin-bottom: 0.45rem !important;
+            padding: 0.78rem 0.92rem 0.95rem 0.92rem !important;
+            margin-bottom: 0.62rem !important;
             border-radius: 12px !important;
             border: 1px solid #E2E8F0 !important;
             background: #FFFFFF !important;
             gap: 0.55rem !important;
             box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+          }
+          [data-testid="stChatMessageContent"] {
+            padding-bottom: 0.14rem !important;
           }
           [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
             background: #EFF6FF !important;
@@ -1209,7 +1203,6 @@ def _render_sales_chatbot_panel(
     st.markdown(
         "<div class='chat-rail-header'>"
         "<div class='chat-rail-title'><span class='chat-live-dot'></span> Superstore 세일즈 어시스턴트</div>"
-        "<span class='chat-rail-tag'>사내 내규 코치</span>"
         "</div>",
         unsafe_allow_html=True,
     )
