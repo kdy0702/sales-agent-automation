@@ -9,7 +9,7 @@ from typing import Any, Sequence
 
 from src.agent import NVIDIA_FALLBACK_MODELS, NVIDIA_NIM_BASE_URL, get_api_key
 from src.localization import extract_canonical_entity_ids, ko_category, ko_region, ko_sub_category
-from src.rag import DEFAULT_KB_DIR, PolicyChunk, format_policy_citation
+from src.rag import DEFAULT_KB_DIR, PolicyChunk, extract_policy_discount_overrides, format_policy_citation
 from src.vector_store import hybrid_search_policy_and_graph
 
 SALES_REP_QUICK_QUESTIONS: list[str] = [
@@ -151,12 +151,15 @@ def _is_question_in_archive_scope(
 
 def _lookup_live_sales_facts(
     matched_entities: Sequence[str],
-    summary: dict[str, Any],
+    summary: dict[str, Any] | None = None,
     graph_data: dict[str, Any] | None = None,
 ) -> list[str]:
     """Extract deterministic M2 sales numbers for entities mentioned in the query/chunks."""
+    summary_data = summary or {}
+    if not summary_data:
+        return []
     facts: list[str] = []
-    kpi = summary.get("overall_kpi", {})
+    kpi = summary_data.get("overall_kpi", {})
     if kpi:
         margin = kpi.get("overall_profit_margin_pct")
         ach = kpi.get("overall_achievement_rate_pct")
@@ -169,7 +172,7 @@ def _lookup_live_sales_facts(
         )
 
     entity_set = set(matched_entities)
-    for r in summary.get("by_region", []):
+    for r in summary_data.get("by_region", []):
         if f"region:{r['region']}" in entity_set:
             facts.append(
                 f"- [권역 실적 · {ko_region(r['region'])}] 매출액 ${r['sales']:,.2f}, "
@@ -177,14 +180,14 @@ def _lookup_live_sales_facts(
                 f"평균 할인율 {r.get('avg_discount_pct')}%, 목표 달성률 {r.get('achievement_rate_pct')}%)"
             )
 
-    for c in summary.get("by_category", []):
+    for c in summary_data.get("by_category", []):
         if f"category:{c['category']}" in entity_set:
             facts.append(
                 f"- [카테고리 실적 · {ko_category(c['category'])}] 매출액 ${c['sales']:,.2f}, "
                 f"영업이익 ${c['profit']:,.2f} (이익률 {c.get('profit_margin_pct')}%, 평균 할인율 {c.get('avg_discount_pct')}%)"
             )
 
-    for s in summary.get("by_sub_category", []):
+    for s in summary_data.get("by_sub_category", []):
         if f"sub:{s['sub_category']}" in entity_set:
             facts.append(
                 f"- [세부 품목 실적 · {ko_sub_category(s['sub_category'])}] 매출액 ${s['sales']:,.2f}, "
@@ -205,11 +208,43 @@ def _lookup_live_sales_facts(
 def _lookup_governance_rules(
     matched_entities: Sequence[str],
     graph_data: dict[str, Any] | None = None,
+    extra_policy_docs: Sequence[tuple[str, str]] | None = None,
 ) -> list[str]:
-    """Summarize effective category discount caps (including Q4/PDF overrides)."""
-    if not graph_data:
-        return []
-    rules = graph_data.get("policy_governance", {}).get("rules", [])
+    """Summarize effective category discount caps (including Q4/PDF overrides even before CSV upload)."""
+    if graph_data:
+        rules = graph_data.get("policy_governance", {}).get("rules", [])
+    else:
+        overrides = extract_policy_discount_overrides(extra_policy_docs)
+        rules = [
+            {
+                "category": "Furniture",
+                "category_ko": "가구",
+                "effective_cap_pct": 15.0,
+                "effective_doc": "discount_policy.md · 제1조",
+                "overridden": False,
+            },
+            {
+                "category": "Office Supplies",
+                "category_ko": "사무용품",
+                "effective_cap_pct": 20.0,
+                "effective_doc": "discount_policy.md · 제2조",
+                "overridden": False,
+            },
+            {
+                "category": "Technology",
+                "category_ko": "IT 기기",
+                "effective_cap_pct": 18.0,
+                "effective_doc": "discount_policy.md · 제3조",
+                "overridden": False,
+            },
+        ]
+        for rule in rules:
+            cat = str(rule["category"])
+            if cat in overrides and float(overrides[cat][0]) < float(rule["effective_cap_pct"]):
+                rule["effective_cap_pct"] = float(overrides[cat][0])
+                rule["effective_doc"] = str(overrides[cat][1])
+                rule["overridden"] = True
+
     entity_set = set(matched_entities)
     lines: list[str] = []
     for rule in rules:
@@ -350,7 +385,7 @@ def _call_sales_coach_llm(
 
 def answer_sales_rep_question(
     question: str,
-    summary: dict[str, Any],
+    summary: dict[str, Any] | None = None,
     graph_data: dict[str, Any] | None = None,
     extra_policy_docs: Sequence[tuple[str, str]] | None = None,
     kb_dir: str | Path = DEFAULT_KB_DIR,
@@ -410,7 +445,9 @@ def answer_sales_rep_question(
         for c in chunks
     ]
     live_facts = _lookup_live_sales_facts(matched_entities, summary, graph_data=graph_data)
-    gov_lines = _lookup_governance_rules(matched_entities, graph_data=graph_data)
+    gov_lines = _lookup_governance_rules(
+        matched_entities, graph_data=graph_data, extra_policy_docs=extra_policy_docs
+    )
 
     evidence_parts: list[str] = []
     if gov_lines:

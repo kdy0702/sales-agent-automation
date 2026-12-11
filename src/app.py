@@ -277,11 +277,55 @@ def _inject_custom_css() -> None:
           }
           .block-container,
           [data-testid="stMainBlockContainer"] {
-            padding-top: 4.25rem !important;
-            padding-bottom: 2.5rem !important;
-            padding-left: 2rem !important;
-            padding-right: 2rem !important;
-            max-width: 1380px;
+            padding-top: 4.0rem !important;
+            padding-bottom: 2.25rem !important;
+            padding-left: 1.75rem !important;
+            padding-right: 1.75rem !important;
+            max-width: 1560px;
+          }
+          .brand-lockup {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+          }
+          .guide-card {
+            background: #FFFFFF;
+            border: 1px solid #DBEAFE;
+            border-top: 4px solid #1D4ED8;
+            border-radius: 14px;
+            padding: 16px 18px;
+            box-shadow: 0 4px 16px rgba(15, 39, 68, 0.05);
+          }
+          .guide-title {
+            font-size: 1.02rem;
+            font-weight: 800;
+            color: #0F2744;
+            margin-bottom: 10px;
+          }
+          .guide-item {
+            background: #F8FAFC;
+            border: 1px solid #E2E8F0;
+            border-radius: 10px;
+            padding: 10px 12px;
+            margin-bottom: 8px;
+          }
+          .chat-rail-header {
+            background: linear-gradient(135deg, #0F2744 0%, #1E3A8A 100%);
+            color: #FFFFFF;
+            border-radius: 12px;
+            padding: 12px 14px;
+            margin-bottom: 10px;
+            box-shadow: 0 4px 14px rgba(15, 39, 68, 0.14);
+          }
+          .chat-rail-title {
+            font-size: 0.98rem;
+            font-weight: 800;
+            margin: 0 0 3px 0;
+          }
+          .chat-rail-sub {
+            font-size: 0.76rem;
+            color: #DBEAFE;
+            line-height: 1.4;
           }
           header[data-testid="stHeader"] {
             background: rgba(248, 250, 252, 0.92);
@@ -813,258 +857,397 @@ def _clear_loaded_data() -> None:
         st.session_state.pop(key, None)
 
 
-def _render_welcome_screen(error_msg: str | None = None) -> None:
-    """Render an illustrated SaaS landing screen when no CSV has been uploaded yet."""
+def _render_superstore_logo_svg(compact: bool = False) -> str:
+    """Render bespoke Superstore corporate emblem + brand wordmark SVG."""
+    if compact:
+        return (
+            '<svg width="38" height="38" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">'
+            '<defs>'
+            '<linearGradient id="ssCompactBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">'
+            '<stop offset="0%" stop-color="#0F2744"/><stop offset="100%" stop-color="#1D4ED8"/>'
+            '</linearGradient>'
+            '<linearGradient id="ssCompactGold" x1="16" y1="16" x2="48" y2="48" gradientUnits="userSpaceOnUse">'
+            '<stop offset="0%" stop-color="#FBBF24"/><stop offset="100%" stop-color="#F59E0B"/>'
+            '</linearGradient>'
+            '</defs>'
+            '<rect x="2" y="2" width="60" height="60" rx="16" fill="url(#ssCompactBg)"/>'
+            '<path d="M43 20H26C21.6 20 18 23.1 18 27C18 30.9 21.6 33.5 26 33.5H38C42.4 33.5 46 36.2 46 40C46 43.9 42.4 47 38 47H20" '
+            'stroke="#FFFFFF" stroke-width="5.2" stroke-linecap="round"/>'
+            '<circle cx="46" cy="19" r="5" fill="url(#ssCompactGold)"/>'
+            '</svg>'
+        )
+
+    return (
+        '<svg viewBox="0 0 560 116" width="100%" style="max-width:520px;height:auto;margin:2px auto 8px auto;display:block;" xmlns="http://www.w3.org/2000/svg">'
+        '<defs>'
+        '<linearGradient id="ssHeroBg" x1="0" y1="0" x2="96" y2="96" gradientUnits="userSpaceOnUse">'
+        '<stop offset="0%" stop-color="#0F2744"/><stop offset="55%" stop-color="#1E3A8A"/><stop offset="100%" stop-color="#2563EB"/>'
+        '</linearGradient>'
+        '<linearGradient id="ssHeroGold" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0%" stop-color="#FCD34D"/><stop offset="100%" stop-color="#F59E0B"/>'
+        '</linearGradient>'
+        '</defs>'
+        '<rect x="12" y="10" width="94" height="94" rx="22" fill="url(#ssHeroBg)"/>'
+        '<rect x="12" y="10" width="94" height="94" rx="22" stroke="#93C5FD" stroke-opacity="0.35" stroke-width="1.5"/>'
+        '<path d="M75 37H48C41.4 37 36 41.7 36 47.5C36 53.3 41.4 57.5 48 57.5H68C74.6 57.5 80 61.8 80 67.5C80 73.3 74.6 78 68 78H39" '
+        'stroke="#FFFFFF" stroke-width="7.5" stroke-linecap="round"/>'
+        '<path d="M37 78H48" stroke="url(#ssHeroGold)" stroke-width="7.5" stroke-linecap="round"/>'
+        '<circle cx="80" cy="34" r="7.5" fill="url(#ssHeroGold)"/>'
+        '<text x="126" y="48" fill="#0F2744" font-size="31" font-weight="900" letter-spacing="1.5" font-family="Pretendard, Noto Sans KR, sans-serif">SUPERSTORE</text>'
+        '<rect x="366" y="25" width="128" height="26" rx="13" fill="#EFF6FF" stroke="#BFDBFE"/>'
+        '<text x="430" y="42" text-anchor="middle" fill="#1D4ED8" font-size="12" font-weight="800" letter-spacing="0.8" font-family="Pretendard, sans-serif">SALES PULSE</text>'
+        '<text x="128" y="75" fill="#334155" font-size="14.5" font-weight="700" font-family="Pretendard, Noto Sans KR, sans-serif">Enterprise Sales Intelligence &amp; Policy Copilot</text>'
+        '<rect x="128" y="88" width="118" height="4" rx="2" fill="#2563EB"/>'
+        '<rect x="252" y="88" width="44" height="4" rx="2" fill="#F59E0B"/>'
+        '</svg>'
+    )
+
+
+def _render_sales_chatbot_panel(
+    summary: dict[str, Any] | None,
+    graph_data: dict[str, Any] | None,
+    extra_policy_docs: list[tuple[str, str]],
+    force_offline: bool,
+    admin_mode: bool,
+    key_prefix: str = "dock",
+) -> None:
+    """Render docked right-side Sales Rep Assistant Chatbot (ready on welcome & active views)."""
+    import streamlit as st
+
+    has_sales = bool(summary and summary.get("overall_kpi"))
+    mode_desc = (
+        "사내 아카이브 8종 · 현재 실적 데이터 연동"
+        if has_sales
+        else "사내 아카이브 8종 즉시 조회 가능 (CSV 업로드 전)"
+    )
+    st.markdown(
+        f"<div class='chat-rail-header'>"
+        f"<div class='chat-rail-title'>💬 Superstore 세일즈 어시스턴트</div>"
+        f"<div class='chat-rail-sub'>{html.escape(mode_desc)} · 규정 외 임의 답변 차단</div>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
+
+    if "sales_chat_messages" not in st.session_state:
+        st.session_state["sales_chat_messages"] = [
+            {
+                "role": "assistant",
+                "content": (
+                    "안녕하세요! **Superstore 세일즈 어시스턴트**입니다.\n"
+                    "할인 상한, 예외 승인 절차, 추천 번들, 고객 반론 대응 멘트 등 **사내 영업 아카이브**에 근거해 바로 답변해 드립니다."
+                ),
+                "citations": [],
+                "evidence_snippets": [],
+                "in_scope": True,
+            }
+        ]
+
+    qc1, qc2 = st.columns(2)
+    clicked_quick_q: str | None = None
+    if qc1.button(
+        "📌 테이블 22% 할인·승인", use_container_width=True, key=f"{key_prefix}_qq0"
+    ):
+        clicked_quick_q = SALES_REP_QUICK_QUESTIONS[0]
+    if qc2.button(
+        "📦 테이블 대안 번들 추천", use_container_width=True, key=f"{key_prefix}_qq1"
+    ):
+        clicked_quick_q = SALES_REP_QUICK_QUESTIONS[1]
+
+    qc3, qc4, qc5 = st.columns([1.4, 1.4, 0.9])
+    if qc3.button(
+        "🗣️ 경쟁사 25% 대응 멘트", use_container_width=True, key=f"{key_prefix}_qq2"
+    ):
+        clicked_quick_q = SALES_REP_QUICK_QUESTIONS[2]
+    if qc4.button(
+        "🛡️ 출혈할인·전결권 기준", use_container_width=True, key=f"{key_prefix}_qq3"
+    ):
+        clicked_quick_q = SALES_REP_QUICK_QUESTIONS[3]
+    if qc5.button("초기화", use_container_width=True, key=f"{key_prefix}_qq_clear"):
+        st.session_state.pop("sales_chat_messages", None)
+        st.rerun()
+
+    chat_box = st.container(height=390, border=True)
+    with chat_box:
+        for msg in st.session_state["sales_chat_messages"]:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+                if msg["role"] == "assistant":
+                    cites = msg.get("citations") or []
+                    if cites:
+                        cite_pills = "".join(
+                            f"<span class='pill pill-live'>📄 {html.escape(c)}</span>"
+                            for c in cites
+                        )
+                        st.markdown(
+                            f"<div style='margin-top:4px;'>{cite_pills}</div>",
+                            unsafe_allow_html=True,
+                        )
+                    snippets = msg.get("evidence_snippets") or []
+                    if snippets:
+                        with st.expander("📖 참고 원문 보기", expanded=False):
+                            for sn in snippets:
+                                st.markdown(f"**[{sn['citation']}]**")
+                                st.caption(sn["text"])
+                    if admin_mode and msg.get("retrieval_mode"):
+                        st.caption(
+                            f"[관리자] retrieval={msg.get('retrieval_mode')} · "
+                            f"entities={msg.get('matched_entities') or []}"
+                        )
+
+    with st.form(f"{key_prefix}_sales_chat_form", clear_on_submit=True):
+        c_in, c_btn = st.columns([4.0, 1.3], vertical_alignment="bottom")
+        typed_q = c_in.text_input(
+            "질문 입력",
+            placeholder="할인 상한, 승인 절차, 번들, 멘트 질문...",
+            label_visibility="collapsed",
+            key=f"{key_prefix}_sales_chat_text",
+        )
+        submitted_q = c_btn.form_submit_button(
+            "질문", type="primary", use_container_width=True
+        )
+
+    active_question = clicked_quick_q or (
+        typed_q.strip() if submitted_q and typed_q.strip() else None
+    )
+    if active_question:
+        st.session_state["sales_chat_messages"].append(
+            {"role": "user", "content": active_question}
+        )
+        with st.spinner("사내 아카이브 확인 중..."):
+            reply = answer_sales_rep_question(
+                question=active_question,
+                summary=summary,
+                graph_data=graph_data,
+                extra_policy_docs=extra_policy_docs,
+                kb_dir=DEFAULT_KB_DIR,
+                chat_history=st.session_state["sales_chat_messages"][:-1],
+                offline=force_offline,
+            )
+        st.session_state["sales_chat_messages"].append(
+            {
+                "role": "assistant",
+                "content": reply["answer"],
+                "citations": reply.get("citations", []),
+                "evidence_snippets": reply.get("evidence_snippets", []),
+                "in_scope": reply.get("in_scope", True),
+                "retrieval_mode": reply.get("retrieval_mode", ""),
+                "matched_entities": reply.get("matched_entities", []),
+            }
+        )
+        st.rerun()
+
+
+def _render_welcome_screen(
+    error_msg: str | None = None,
+    extra_policy_docs: list[tuple[str, str]] | None = None,
+    force_offline: bool = True,
+    admin_mode: bool = False,
+) -> None:
+    """Render Superstore Sales Pulse welcome screen: Logo Hero, Upload + Side Guide, & Right Chatbot."""
     import streamlit as st
 
     st.markdown(
         """
         <style>
-          .welcome-wrap {
-            max-width: 960px;
-            margin: 0.25rem auto 1.5rem auto;
-          }
           .welcome-hero {
             background: linear-gradient(135deg, #FFFFFF 0%, #F0F7FF 100%);
             border: 1px solid #DBEAFE;
-            border-radius: 18px;
-            padding: 28px 32px;
-            box-shadow: 0 8px 28px rgba(15, 39, 68, 0.07);
+            border-radius: 16px;
+            padding: 20px 24px 18px 24px;
+            box-shadow: 0 6px 22px rgba(15, 39, 68, 0.06);
             text-align: center;
-          }
-          .welcome-badge {
-            display: inline-block;
-            background: #EFF6FF;
-            color: #1D4ED8;
-            border: 1px solid #BFDBFE;
-            padding: 4px 12px;
-            border-radius: 999px;
-            font-size: 0.78rem;
-            font-weight: 700;
-            margin-bottom: 12px;
+            margin-bottom: 14px;
           }
           .welcome-title {
-            font-size: 1.85rem;
+            font-size: 1.5rem;
             font-weight: 800;
             color: #0F2744;
-            letter-spacing: -0.025em;
-            margin: 4px 0 10px 0;
+            letter-spacing: -0.02em;
+            margin: 4px 0 6px 0;
             line-height: 1.3;
           }
           .welcome-desc {
-            font-size: 0.96rem;
+            font-size: 0.9rem;
             color: #475569;
-            margin: 0 auto 18px auto;
-            max-width: 680px;
-            line-height: 1.6;
-          }
-          .welcome-steps {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 14px;
-            margin-top: 18px;
-            text-align: left;
-          }
-          .welcome-step {
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-top: 3px solid #1D4ED8;
-            border-radius: 12px;
-            padding: 14px 16px;
+            margin: 0 auto;
+            max-width: 640px;
+            line-height: 1.55;
           }
           .welcome-step-num {
-            font-size: 0.74rem;
+            font-size: 0.72rem;
             font-weight: 800;
             color: #1D4ED8;
-            margin-bottom: 4px;
+            margin-bottom: 2px;
           }
           .welcome-step-title {
-            font-size: 0.92rem;
+            font-size: 0.88rem;
             font-weight: 700;
             color: #0F172A;
-            margin-bottom: 4px;
+            margin-bottom: 2px;
           }
           .welcome-step-body {
-            font-size: 0.8rem;
+            font-size: 0.77rem;
             color: #64748B;
-            line-height: 1.45;
-          }
-          @media (max-width: 900px) {
-            .welcome-steps {
-              grid-template-columns: 1fr;
-            }
+            line-height: 1.4;
           }
         </style>
         """,
         unsafe_allow_html=True,
     )
 
-    illustration_svg = (
-        '<svg viewBox="0 0 640 210" width="100%" style="max-width:560px;height:auto;margin:4px auto 10px auto;display:block;" xmlns="http://www.w3.org/2000/svg">'
-        '<defs><linearGradient id="bgCard" x1="0" y1="0" x2="1" y2="1">'
-        '<stop offset="0%" stop-color="#0F2744"/><stop offset="100%" stop-color="#1E3A8A"/></linearGradient></defs>'
-        '<rect x="14" y="12" width="612" height="186" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>'
-        '<rect x="30" y="28" width="170" height="52" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>'
-        '<rect x="44" y="40" width="68" height="8" rx="4" fill="#94A3B8"/>'
-        '<rect x="44" y="56" width="112" height="12" rx="4" fill="#0F2744"/>'
-        '<rect x="214" y="28" width="170" height="52" rx="10" fill="#ECFDF5" stroke="#A7F3D0"/>'
-        '<rect x="228" y="40" width="76" height="8" rx="4" fill="#059669"/>'
-        '<rect x="228" y="56" width="102" height="12" rx="4" fill="#047857"/>'
-        '<rect x="398" y="28" width="212" height="154" rx="12" fill="url(#bgCard)"/>'
-        '<text x="418" y="56" fill="#93C5FD" font-size="11" font-weight="700" font-family="sans-serif">임원 보고서 · PDF 자동 생성</text>'
-        '<rect x="418" y="70" width="172" height="8" rx="4" fill="#60A5FA" opacity="0.7"/>'
-        '<rect x="418" y="86" width="142" height="8" rx="4" fill="#E2E8F0" opacity="0.55"/>'
-        '<rect x="418" y="102" width="156" height="8" rx="4" fill="#E2E8F0" opacity="0.45"/>'
-        '<rect x="418" y="126" width="128" height="28" rx="14" fill="#10B981"/>'
-        '<text x="434" y="144" fill="#FFFFFF" font-size="11" font-weight="700" font-family="sans-serif">✓ 수치 근거 검증 완료</text>'
-        '<rect x="30" y="92" width="354" height="90" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>'
-        '<rect x="52" y="140" width="28" height="30" rx="4" fill="#93C5FD"/>'
-        '<rect x="92" y="124" width="28" height="46" rx="4" fill="#3B82F6"/>'
-        '<rect x="132" y="110" width="28" height="60" rx="4" fill="#2563EB"/>'
-        '<rect x="172" y="148" width="28" height="22" rx="4" fill="#EF4444"/>'
-        '<rect x="212" y="118" width="28" height="52" rx="4" fill="#2563EB"/>'
-        '<rect x="252" y="102" width="28" height="68" rx="4" fill="#1D4ED8"/>'
-        '<rect x="292" y="132" width="28" height="38" rx="4" fill="#F59E0B"/>'
-        '<path d="M66 134 L106 118 L146 104 L186 142 L226 112 L266 96 L306 124" fill="none" stroke="#059669" stroke-width="2.5" stroke-linecap="round"/>'
-        '<circle cx="186" cy="142" r="5" fill="#DC2626" stroke="#FFFFFF" stroke-width="1.5"/>'
-        '</svg>'
-    )
+    logo_svg = _render_superstore_logo_svg(compact=False)
+    main_ws, right_chat = st.columns([2.45, 1.3], gap="medium")
 
-    st.markdown(
-        f"""
-        <div class="welcome-wrap">
-          <div class="welcome-hero">
-            <div class="welcome-badge">📊 AI 영업성과 분석 에이전트 · 데이터 기반 의사결정</div>
-            {illustration_svg}
-            <div class="welcome-title">영업 실적 CSV 파일을 업로드하면<br/>AI가 3초 만에 성과를 진단합니다</div>
-            <div class="welcome-desc">
-              복잡한 엑셀 취합 없이 매출·이익 데이터를 올리면 <strong>목표 미달 · 할인 수익성 악화(허수 매출) · 전월 대비 급락</strong> 구간을
-              자동으로 탐지하고, 수치 근거가 검증된 실행 과제와 임원 보고서(PDF)까지 한 번에 생성합니다.
-            </div>
-            <div class="welcome-steps">
-              <div class="welcome-step">
-                <div class="welcome-step-num">STEP 01 · 데이터 정합성 검증</div>
-                <div class="welcome-step-title">인코딩 · 결측 · 이상치 방어</div>
-                <div class="welcome-step-body">UTF-8/CP1252 자동 인식, 날짜·음수 수량·할인율 오류를 안전하게 걸러냅니다.</div>
-              </div>
-              <div class="welcome-step">
-                <div class="welcome-step-num">STEP 02 · 3중 리스크 진단</div>
-                <div class="welcome-step-title">허수 매출 · 저성과 자동 포착</div>
-                <div class="welcome-step-body">고할인(20% 이상) 적자 품목과 목표 80% 미만 구간을 즉시 시각화합니다.</div>
-              </div>
-              <div class="welcome-step">
-                <div class="welcome-step-num">STEP 03 · 실행 과제 &amp; PDF</div>
-                <div class="welcome-step-title">수치 근거 검증 보고서</div>
-                <div class="welcome-step-body">파이썬 실측 수치와 대조 검증된 실행 과제 및 임원용 PDF를 즉시 다운로드합니다.</div>
+    with main_ws:
+        st.markdown(
+            f"""
+            <div class="welcome-hero">
+              {logo_svg}
+              <div class="welcome-title">영업 실적 진단부터 사내 규정 코칭까지, 현장을 위한 세일즈 인텔리전스</div>
+              <div class="welcome-desc">
+                CSV 데이터를 올리면 <strong>목표 미달 · 허수 매출 · 전월 대비 급락</strong>을 자동 탐지하고,
+                사내 내규·성공사례에 기반한 실행 전략과 임원 보고서(PDF)를 즉시 제공합니다.
               </div>
             </div>
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    if error_msg:
-        st.error(error_msg)
-
-    _, center_col, _ = st.columns([1, 2.4, 1])
-    with center_col:
-        welcome_sales_files = st.file_uploader(
-            "여기에 영업 실적 CSV 파일을 1~12개 이상 드래그하거나 선택하세요",
-            type=["csv"],
-            accept_multiple_files=True,
-            key="welcome_sales_uploader",
+            """,
+            unsafe_allow_html=True,
         )
-        with st.expander("월간 목표 매출 CSV도 함께 업로드하기 (선택)", expanded=False):
-            welcome_targets = st.file_uploader(
-                "목표 매출 CSV (Year-Month, Region, Category, Target_Sales)",
+
+        if error_msg:
+            st.error(error_msg)
+
+        upload_col, guide_col = st.columns([1.3, 1.0], gap="medium")
+        with upload_col:
+            welcome_sales_files = st.file_uploader(
+                "여기에 영업 실적 CSV 파일을 1~12개 이상 드래그하거나 선택하세요",
                 type=["csv"],
-                key="welcome_targets_uploader",
+                accept_multiple_files=True,
+                key="welcome_sales_uploader",
             )
-
-        if welcome_sales_files:
-            payloads = [(f.name, f.getvalue()) for f in welcome_sales_files]
-            merged_df, merged_rep, loaded_names, err_msgs = load_and_merge_uploaded_sales(
-                payloads, existing_df=None
-            )
-            for msg in err_msgs:
-                st.error(msg)
-            if merged_df is not None and not merged_df.empty:
-                st.session_state["loaded_sales_df"] = merged_df
-                st.session_state["loaded_file_names"] = loaded_names
-                st.session_state["loaded_validation_report"] = merged_rep
-                st.session_state["use_sample_data"] = False
-                if welcome_targets is not None:
-                    t_bytes = welcome_targets.getvalue()
-                    t_df, _, t_err = load_uploaded_csv_safely(
-                        t_bytes, welcome_targets.name, kind="targets"
-                    )
-                    if t_err or t_df is None:
-                        st.warning(f"목표 CSV를 건너뛰었습니다: {t_err}")
-                    else:
-                        st.session_state["uploaded_targets_bytes"] = t_bytes
-                        st.session_state["uploaded_targets_name"] = welcome_targets.name
-                for cache_key in (
-                    "uploaded_sales_bytes",
-                    "uploaded_sales_name",
-                    "active_data_signature",
-                    "strategy_plan",
-                    "report_html",
-                    "report_pdf_bytes",
-                    "filter_years",
-                    "filter_months",
-                    "filter_regions",
-                    "filter_categories",
-                    "selected_closing_month",
-                ):
-                    st.session_state.pop(cache_key, None)
-                st.rerun()
-
-        sample_path = resolve_csv_path(DEFAULT_SALES_PATH)
-        if st.button(
-            "🚀 기본 샘플 데이터(Superstore)로 바로 체험하기",
-            type="primary",
-            use_container_width=True,
-            key="welcome_sample_btn",
-        ):
-            if not sample_path.exists():
-                st.error(
-                    "기본 샘플 데이터(Sample - Superstore.csv)를 찾을 수 없습니다. "
-                    "위의 파일 업로더를 통해 CSV 파일을 직접 업로드해 주세요."
+            with st.expander("월간 목표 매출 CSV도 함께 업로드하기 (선택)", expanded=False):
+                welcome_targets = st.file_uploader(
+                    "목표 매출 CSV (Year-Month, Region, Category, Target_Sales)",
+                    type=["csv"],
+                    key="welcome_targets_uploader",
                 )
-            else:
-                st.session_state["use_sample_data"] = True
-                for cache_key in (
-                    "uploaded_sales_bytes",
-                    "uploaded_sales_name",
-                    "uploaded_targets_bytes",
-                    "uploaded_targets_name",
-                    "active_data_signature",
-                    "strategy_plan",
-                    "report_html",
-                    "report_pdf_bytes",
-                    "filter_years",
-                    "filter_months",
-                    "filter_regions",
-                    "filter_categories",
-                ):
-                    st.session_state.pop(cache_key, None)
-                st.rerun()
 
-        st.caption(
-            "필수 컬럼 안내: `Order ID`, `Order Date`, `Region`, `Category`, `Sub-Category`, "
-            "`Sales`, `Quantity`, `Discount`, `Profit`"
+            if welcome_sales_files:
+                payloads = [(f.name, f.getvalue()) for f in welcome_sales_files]
+                merged_df, merged_rep, loaded_names, err_msgs = load_and_merge_uploaded_sales(
+                    payloads, existing_df=None
+                )
+                for msg in err_msgs:
+                    st.error(msg)
+                if merged_df is not None and not merged_df.empty:
+                    st.session_state["loaded_sales_df"] = merged_df
+                    st.session_state["loaded_file_names"] = loaded_names
+                    st.session_state["loaded_validation_report"] = merged_rep
+                    st.session_state["use_sample_data"] = False
+                    if welcome_targets is not None:
+                        t_bytes = welcome_targets.getvalue()
+                        t_df, _, t_err = load_uploaded_csv_safely(
+                            t_bytes, welcome_targets.name, kind="targets"
+                        )
+                        if t_err or t_df is None:
+                            st.warning(f"목표 CSV를 건너뛰었습니다: {t_err}")
+                        else:
+                            st.session_state["uploaded_targets_bytes"] = t_bytes
+                            st.session_state["uploaded_targets_name"] = welcome_targets.name
+                    for cache_key in (
+                        "uploaded_sales_bytes",
+                        "uploaded_sales_name",
+                        "active_data_signature",
+                        "strategy_plan",
+                        "report_html",
+                        "report_pdf_bytes",
+                        "filter_years",
+                        "filter_months",
+                        "filter_regions",
+                        "filter_categories",
+                        "selected_closing_month",
+                    ):
+                        st.session_state.pop(cache_key, None)
+                    st.rerun()
+
+            sample_path = resolve_csv_path(DEFAULT_SALES_PATH)
+            if st.button(
+                "🚀 기본 샘플 데이터(Superstore)로 바로 체험하기",
+                type="primary",
+                use_container_width=True,
+                key="welcome_sample_btn",
+            ):
+                if not sample_path.exists():
+                    st.error(
+                        "기본 샘플 데이터(Sample - Superstore.csv)를 찾을 수 없습니다. "
+                        "왼쪽 업로더를 통해 CSV 파일을 직접 업로드해 주세요."
+                    )
+                else:
+                    st.session_state["use_sample_data"] = True
+                    for cache_key in (
+                        "uploaded_sales_bytes",
+                        "uploaded_sales_name",
+                        "uploaded_targets_bytes",
+                        "uploaded_targets_name",
+                        "active_data_signature",
+                        "strategy_plan",
+                        "report_html",
+                        "report_pdf_bytes",
+                        "filter_years",
+                        "filter_months",
+                        "filter_regions",
+                        "filter_categories",
+                    ):
+                        st.session_state.pop(cache_key, None)
+                    st.rerun()
+
+        with guide_col:
+            st.markdown(
+                """
+                <div class="guide-card">
+                  <div class="guide-title">📌 시작 안내</div>
+                  <div class="guide-item">
+                    <div class="welcome-step-num">STEP 01 · 데이터 자동 정제</div>
+                    <div class="welcome-step-title">1~12개월 CSV 일괄 · 누적 분석</div>
+                    <div class="welcome-step-body">인코딩 자동 인식 및 날짜·음수·할인율 오류를 안전하게 검증합니다.</div>
+                  </div>
+                  <div class="guide-item">
+                    <div class="welcome-step-num">STEP 02 · 3중 리스크 진단</div>
+                    <div class="welcome-step-title">허수 매출 · 목표 미달 즉시 포착</div>
+                    <div class="welcome-step-body">고할인(20%↑) 적자 품목과 권역별 급락 구간을 자동 탐지합니다.</div>
+                  </div>
+                  <div class="guide-item" style="margin-bottom:0;">
+                    <div class="welcome-step-num">STEP 03 · 내규 전략 &amp; PDF</div>
+                    <div class="welcome-step-title">사내 내규 준수 실행안 · 보고서</div>
+                    <div class="welcome-step-body">오른쪽 챗봇에서 CSV 업로드 전에도 사내 내규·번들을 바로 질문하세요.</div>
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.caption(
+                "필수 컬럼: `Order ID`, `Order Date`, `Region`, `Category`, `Sub-Category`, "
+                "`Sales`, `Quantity`, `Discount`, `Profit`"
+            )
+
+    with right_chat:
+        _render_sales_chatbot_panel(
+            summary=None,
+            graph_data=None,
+            extra_policy_docs=extra_policy_docs or [],
+            force_offline=force_offline,
+            admin_mode=admin_mode,
+            key_prefix="welcome",
         )
 
 
 def main() -> None:
-    """Run the Streamlit executive dashboard application."""
+    """Run the Superstore Sales Pulse executive & sales-rep dashboard application."""
     import streamlit as st
     import streamlit.components.v1 as components
 
     st.set_page_config(
-        page_title="AI 영업성과 분석 에이전트",
-        page_icon="📊",
+        page_title="Superstore Sales Pulse",
+        page_icon="🔷",
         layout="wide",
     )
     _inject_custom_css()
@@ -1077,10 +1260,50 @@ def main() -> None:
 
     if not has_uploaded_sales and not use_sample:
         with st.sidebar:
-            st.header("시작 안내")
-            st.info(
-                "중앙 화면에서 영업 실적 CSV(1~12개)를 업로드하거나 "
-                "'기본 샘플 데이터로 바로 체험하기'를 눌러 분석을 시작하세요."
+            st.markdown(
+                f"<div class='brand-lockup'>{_render_superstore_logo_svg(compact=True)}"
+                "<div><div style='font-weight:800;color:#0F2744;font-size:1.05rem;'>Superstore Sales Pulse</div>"
+                "<div style='font-size:0.75rem;color:#64748B;'>영업성과 · 사내내규 코파일럿</div></div></div>",
+                unsafe_allow_html=True,
+            )
+            st.markdown("---")
+            with st.expander("사내 규정 · 영업 아카이브 문서 (.md / .txt / .pdf)", expanded=False):
+                builtin_kb_files = (
+                    sorted(
+                        p.name
+                        for p in DEFAULT_KB_DIR.iterdir()
+                        if p.is_file() and p.suffix.lower() in (".md", ".txt", ".pdf")
+                    )
+                    if DEFAULT_KB_DIR.exists()
+                    else []
+                )
+                if builtin_kb_files:
+                    st.caption(
+                        f"기본 반영 사내 아카이브 ({len(builtin_kb_files)}종): "
+                        + ", ".join(builtin_kb_files)
+                    )
+                welcome_policies = st.file_uploader(
+                    "추가 규정/지침 업로드 (.md / .txt / .pdf)",
+                    type=["md", "txt", "pdf"],
+                    accept_multiple_files=True,
+                    key="welcome_policy_uploader",
+                )
+                if welcome_policies is not None:
+                    w_docs: list[tuple[str, str]] = []
+                    for f in welcome_policies:
+                        d_txt, d_err = decode_policy_document(f.name, f.getvalue())
+                        if d_err:
+                            st.warning(d_err)
+                        elif d_txt.strip():
+                            w_docs.append((f.name, d_txt))
+                    st.session_state["extra_policy_docs"] = w_docs
+            welcome_extra_docs: list[tuple[str, str]] = st.session_state.get(
+                "extra_policy_docs", []
+            )
+            has_api_key_w = bool(
+                get_api_key("NVIDIA_API_KEY")
+                or get_api_key("ANTHROPIC_API_KEY")
+                or get_api_key("GEMINI_API_KEY")
             )
             sample_path = resolve_csv_path(DEFAULT_SALES_PATH)
             if sample_path.exists() and st.button(
@@ -1088,7 +1311,12 @@ def main() -> None:
             ):
                 st.session_state["use_sample_data"] = True
                 st.rerun()
-        _render_welcome_screen()
+
+        _render_welcome_screen(
+            extra_policy_docs=welcome_extra_docs,
+            force_offline=not has_api_key_w,
+            admin_mode=False,
+        )
         return
 
     # Load active dataset from session_state (uploaded multi/incremental DataFrame or sample Superstore CSV)
@@ -1591,18 +1819,21 @@ def main() -> None:
     report_html: str = st.session_state.get("report_html", "")
     report_pdf_bytes: bytes | None = st.session_state.get("report_pdf_bytes")
 
-    # Single-row Executive Header with fixed 1-click PDF & HTML Download buttons
-    hdr_left, hdr_pdf, hdr_html = st.columns(
-        [4.6, 1.8, 1.4], vertical_alignment="center"
+    # Single-row Superstore Sales Pulse Header + Chatbot toggle + 1-click PDF/HTML downloads
+    hdr_left, hdr_chat, hdr_pdf, hdr_html = st.columns(
+        [4.1, 1.1, 1.7, 1.2], vertical_alignment="center"
     )
     with hdr_left:
         st.markdown(
+            f"<div class='brand-lockup'>{_render_superstore_logo_svg(compact=True)}"
             "<div class='exec-header-wrap'>"
-            "<div class='exec-title'>📊 AI 영업성과 분석 에이전트</div>"
-            "<div class='exec-subtitle'>데이터 정합성 검증 · 3중 저성과 탐지 · 수치 근거 검증 기반 실행 과제 도출</div>"
-            "</div>",
+            "<div class='exec-title'>Superstore Sales Pulse</div>"
+            "<div class='exec-subtitle'>데이터 정합성 검증 · 3중 저성과 탐지 · 사내 내규 기반 세일즈 코파일럿</div>"
+            "</div></div>",
             unsafe_allow_html=True,
         )
+    with hdr_chat:
+        show_chatbot = st.toggle("💬 세일즈 챗봇", value=True, key="dock_chatbot_toggle")
     with hdr_pdf:
         if report_pdf_bytes:
             pdf_dl_name = (
@@ -1682,47 +1913,53 @@ def main() -> None:
             st.session_state["force_refresh_strategy"] = True
             st.rerun()
 
-    # Dual-View Analysis Scope Control (전체 기간 추이 vs 기준 마감월 선택)
-    ctrl_c1, ctrl_c2 = st.columns([2.4, 1.6], vertical_alignment="center")
-    with ctrl_c1:
-        view_mode = st.radio(
-            "분석 기준 선택",
-            ["전체 기간 추이", "기준 마감월 선택"],
-            horizontal=True,
-            key="analysis_view_mode",
-        )
-    selected_closing_month: str | None = None
-    with ctrl_c2:
-        if view_mode == "기준 마감월 선택" and available_months:
-            reversed_months = list(reversed(available_months))
-            cur_sel = st.session_state.get("selected_closing_month")
-            if cur_sel not in reversed_months:
-                st.session_state["selected_closing_month"] = reversed_months[0]
-            selected_closing_month = st.selectbox(
-                "기준 마감월 (최신 월 기본)",
-                reversed_months,
-                key="selected_closing_month",
-            )
-        elif available_months:
-            st.caption(
-                f"조회 기간: **{available_months[0]} ~ {available_months[-1]}** "
-                f"({len(available_months)}개월 · 월평균 매출 **${summary['overall_kpi'].get('monthly_avg_sales', 0.0):,.0f}**)"
-            )
+    # Split Active Workspace: Left 4-Tab Analytics/Reports + Right Docked Sales Chatbot
+    if show_chatbot:
+        main_col, chat_col = st.columns([2.85, 1.25], gap="medium")
+    else:
+        main_col = st.container()
+        chat_col = None
 
-    # Main Tabs: Clean 5-Tab Sales-Rep View (+ optional 6th Admin Diagnostics tab)
+    with main_col:
+        ctrl_c1, ctrl_c2 = st.columns([2.4, 1.6], vertical_alignment="center")
+        with ctrl_c1:
+            view_mode = st.radio(
+                "분석 기준 선택",
+                ["전체 기간 추이", "기준 마감월 선택"],
+                horizontal=True,
+                key="analysis_view_mode",
+            )
+        selected_closing_month: str | None = None
+        with ctrl_c2:
+            if view_mode == "기준 마감월 선택" and available_months:
+                reversed_months = list(reversed(available_months))
+                cur_sel = st.session_state.get("selected_closing_month")
+                if cur_sel not in reversed_months:
+                    st.session_state["selected_closing_month"] = reversed_months[0]
+                selected_closing_month = st.selectbox(
+                    "기준 마감월 (최신 월 기본)",
+                    reversed_months,
+                    key="selected_closing_month",
+                )
+            elif available_months:
+                st.caption(
+                    f"조회 기간: **{available_months[0]} ~ {available_months[-1]}** "
+                    f"({len(available_months)}개월 · 월평균 매출 **${summary['overall_kpi'].get('monthly_avg_sales', 0.0):,.0f}**)"
+                )
+
+    # Clean 4-Tab Workspace (+ optional 5th Admin Diagnostics tab)
     tab_titles = [
         "1. 경영진 요약",
         "2. 저성과·할인 리스크 진단",
         "3. 사내 규정 기반 영업 전략",
         "4. 임원 보고서 미리보기",
-        "5. 세일즈 어시스턴트 (챗봇)",
     ]
     if admin_mode:
-        tab_titles.append("6. 아키텍처 · 지식 그래프 (관리자)")
+        tab_titles.append("5. 아키텍처 · 지식 그래프 (관리자)")
 
-    tabs = st.tabs(tab_titles)
-    tab1, tab2, tab3, tab4, tab5 = tabs[:5]
-    tab_admin = tabs[5] if admin_mode and len(tabs) > 5 else None
+    tabs = main_col.tabs(tab_titles)
+    tab1, tab2, tab3, tab4 = tabs[:4]
+    tab_admin = tabs[4] if admin_mode and len(tabs) > 4 else None
 
     kpi = summary["overall_kpi"]
     counts = summary["underperforming_segments"]["summary_counts"]
@@ -2397,125 +2634,16 @@ def main() -> None:
         else:
             st.info("사이드바의 '임원 보고서 재생성' 버튼을 눌러 보고서를 생성하세요.")
 
-    with tab5:
-        st.subheader("💬 세일즈 어시스턴트 — 사내 규정 · 영업 노하우 검색 챗봇")
-        st.markdown(
-            "<div class='status-strip' style='border-left-color:#1D4ED8;'>"
-            "<span class='pill pill-live'>사내 영업 아카이브 8종 기반</span> "
-            "<span class='pill pill-ok'>임의 답변 차단 (내규·실측 근거만 답변)</span> "
-            "현장에서 <strong>할인 상한, 예외 승인 절차, 추천 번들, 가격 저항 멘트, 권역별 실적</strong>을 바로 물어보세요."
-            "</div>",
-            unsafe_allow_html=True,
-        )
-
-        if "sales_chat_messages" not in st.session_state:
-            st.session_state["sales_chat_messages"] = [
-                {
-                    "role": "assistant",
-                    "content": (
-                        "안녕하세요! 우리 회사 **사내 영업 내규·조직문화·플레이북·턴어라운드 사례**와 "
-                        "현재 조회 중인 **실측 매출 데이터**를 기준으로 안내해 드리는 세일즈 어시스턴트입니다.\n\n"
-                        "사내 문서에 없는 내용은 임의로 지어내지 않고 그대로 안내해 드립니다. 아래 추천 질문을 누르거나 직접 질문해 주세요."
-                    ),
-                    "citations": [],
-                    "evidence_snippets": [],
-                    "in_scope": True,
-                }
-            ]
-
-        q_row1 = st.columns([2.2, 2.2, 0.8])
-        clicked_quick_q: str | None = None
-        if q_row1[0].button(
-            f"📌 {SALES_REP_QUICK_QUESTIONS[0]}", use_container_width=True, key="qq_0"
-        ):
-            clicked_quick_q = SALES_REP_QUICK_QUESTIONS[0]
-        if q_row1[1].button(
-            f"📦 {SALES_REP_QUICK_QUESTIONS[1]}", use_container_width=True, key="qq_1"
-        ):
-            clicked_quick_q = SALES_REP_QUICK_QUESTIONS[1]
-        if q_row1[2].button("대화 초기화", use_container_width=True, key="qq_clear"):
-            st.session_state.pop("sales_chat_messages", None)
-            st.rerun()
-
-        q_row2 = st.columns([2.2, 2.2, 0.8])
-        if q_row2[0].button(
-            f"🗣️ {SALES_REP_QUICK_QUESTIONS[2]}", use_container_width=True, key="qq_2"
-        ):
-            clicked_quick_q = SALES_REP_QUICK_QUESTIONS[2]
-        if q_row2[1].button(
-            f"🛡️ {SALES_REP_QUICK_QUESTIONS[3]}", use_container_width=True, key="qq_3"
-        ):
-            clicked_quick_q = SALES_REP_QUICK_QUESTIONS[3]
-
-        st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
-
-        for msg in st.session_state["sales_chat_messages"]:
-            with st.chat_message(msg["role"]):
-                st.markdown(msg["content"])
-                if msg["role"] == "assistant":
-                    cites = msg.get("citations") or []
-                    if cites:
-                        cite_pills = "".join(
-                            f"<span class='pill pill-live'>📄 {html.escape(c)}</span>"
-                            for c in cites
-                        )
-                        st.markdown(
-                            f"<div style='margin-top:4px;'><strong>근거 문서:</strong> {cite_pills}</div>",
-                            unsafe_allow_html=True,
-                        )
-                    snippets = msg.get("evidence_snippets") or []
-                    if snippets:
-                        with st.expander("📖 참고한 사내 문서 원문 보기", expanded=False):
-                            for sn in snippets:
-                                st.markdown(f"**[{sn['citation']}]**")
-                                st.caption(sn["text"])
-                    if admin_mode and msg.get("retrieval_mode"):
-                        st.caption(
-                            f"[관리자 진단] retrieval={msg.get('retrieval_mode')} · "
-                            f"entities={msg.get('matched_entities') or []}"
-                        )
-
-        with st.form("sales_rep_chat_form", clear_on_submit=True):
-            c_in, c_btn = st.columns([5.2, 1.0], vertical_alignment="bottom")
-            typed_q = c_in.text_input(
-                "질문 입력",
-                placeholder="예: 중부 고객이 테이블 22% 할인 요구하는데 가능해? 승인 절차와 대안 번들 알려줘",
-                label_visibility="collapsed",
-                key="sales_rep_chat_text",
+    if chat_col is not None:
+        with chat_col:
+            _render_sales_chatbot_panel(
+                summary=summary,
+                graph_data=graph_data,
+                extra_policy_docs=extra_policy_docs,
+                force_offline=force_offline,
+                admin_mode=admin_mode,
+                key_prefix="dash",
             )
-            submitted_q = c_btn.form_submit_button(
-                "질문하기", type="primary", use_container_width=True
-            )
-
-        active_question = clicked_quick_q or (
-            typed_q.strip() if submitted_q and typed_q.strip() else None
-        )
-        if active_question:
-            st.session_state["sales_chat_messages"].append(
-                {"role": "user", "content": active_question}
-            )
-            with st.spinner("사내 영업 아카이브와 실측 데이터를 확인 중입니다..."):
-                reply = answer_sales_rep_question(
-                    question=active_question,
-                    summary=summary,
-                    graph_data=graph_data,
-                    extra_policy_docs=extra_policy_docs,
-                    kb_dir=DEFAULT_KB_DIR,
-                    chat_history=st.session_state["sales_chat_messages"][:-1],
-                    offline=force_offline,
-                )
-            st.session_state["sales_chat_messages"].append(
-                {
-                    "role": "assistant",
-                    "content": reply["answer"],
-                    "citations": reply.get("citations", []),
-                    "evidence_snippets": reply.get("evidence_snippets", []),
-                    "in_scope": reply.get("in_scope", True),
-                    "retrieval_mode": reply.get("retrieval_mode", ""),
-                    "matched_entities": reply.get("matched_entities", []),
-                }
-            )
-            st.rerun()
 
     if tab_admin is not None:
         with tab_admin:

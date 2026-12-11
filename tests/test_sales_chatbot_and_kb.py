@@ -157,5 +157,22 @@ def test_sales_rep_chatbot_live_llm_mocked(monkeypatch: pytest.MonkeyPatch) -> N
     )
     assert res["in_scope"] is True
     assert res["used_live_llm"] is True
+    assert res["in_scope"] is True
     assert "영업본부장" in res["answer"]
     assert len(res["citations"]) >= 1
+
+
+def test_sales_rep_chatbot_works_on_welcome_screen_before_csv_upload() -> None:
+    pdf_txt, err = decode_policy_document(DEMO_PDF_PATH.name, DEMO_PDF_PATH.read_bytes())
+    assert err is None
+
+    res = answer_sales_rep_question(
+        question="가구 테이블 20% 할인 가능해? Q4 특별 지침 기준 알려줘",
+        summary=None,
+        graph_data=None,
+        extra_policy_docs=[(DEMO_PDF_PATH.name, pdf_txt)],
+        offline=True,
+    )
+    assert res["in_scope"] is True
+    assert "10.0%" in res["answer"] or "10%" in res["answer"]
+    assert any(DEMO_PDF_PATH.name in c for c in res["citations"])
