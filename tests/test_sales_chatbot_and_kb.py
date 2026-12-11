@@ -239,3 +239,21 @@ def test_segment_month_grounding_tolerates_stray_subcategory_hint() -> None:
     assert checked.overall_grounding_verified is True
     assert checked.strategies[0].grounding_verified is True
     assert localize_segment_text("flag_count 3") == "저성과 경고 항목 수 3"
+
+
+def test_normalize_chatbot_markdown_converts_oversized_headings() -> None:
+    from src.chatbot import _normalize_chatbot_markdown
+
+    raw = (
+        "## 1. 계절성 리듬\n\n\n"
+        "- Q1 연초 수주 방어기 [근거: regional_playbook.md · 제6조]\n"
+        "### 세부 지침\n"
+        "- 할인 상한 10% 준수"
+    )
+    normalized = _normalize_chatbot_markdown(raw)
+    assert "## " not in normalized
+    assert "### " not in normalized
+    assert "**1. 계절성 리듬**" in normalized
+    assert "**세부 지침**" in normalized
+    assert "[근거: regional_playbook.md · 제6조]" in normalized
+    assert "\n\n\n" not in normalized

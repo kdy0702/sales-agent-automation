@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import importlib.util
 import json
 import os
 import re
@@ -292,14 +293,199 @@ def _inject_custom_css() -> None:
             background: linear-gradient(135deg, #0F2744 0%, #1E3A8A 100%);
             color: #FFFFFF;
             border-radius: 12px;
-            padding: 12px 14px;
+            padding: 10px 14px;
             margin-bottom: 10px;
-            box-shadow: 0 4px 14px rgba(15, 39, 68, 0.14);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            box-shadow: 0 4px 12px rgba(15, 39, 68, 0.14);
           }
           .chat-rail-title {
-            font-size: 0.98rem;
+            font-size: 0.90rem;
             font-weight: 800;
             margin: 0;
+            display: flex;
+            align-items: center;
+            gap: 7px;
+          }
+          .chat-live-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #34D399;
+            box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.22);
+            display: inline-block;
+            flex-shrink: 0;
+          }
+          .chat-rail-tag {
+            font-size: 0.70rem;
+            font-weight: 600;
+            color: #DBEAFE;
+            background: rgba(255, 255, 255, 0.14);
+            padding: 2px 8px;
+            border-radius: 999px;
+            white-space: nowrap;
+          }
+          /* Compact, proportionate typography inside right-rail chatbot bubbles */
+          [data-testid="stChatMessage"] {
+            padding: 0.62rem 0.78rem !important;
+            margin-bottom: 0.45rem !important;
+            border-radius: 12px !important;
+            border: 1px solid #E2E8F0 !important;
+            background: #FFFFFF !important;
+            gap: 0.55rem !important;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+          }
+          [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+            background: #EFF6FF !important;
+            border-color: #BFDBFE !important;
+          }
+          [data-testid="stChatMessageAvatarAssistant"],
+          [data-testid="stChatMessageAvatarUser"] {
+            width: 1.75rem !important;
+            height: 1.75rem !important;
+            min-width: 1.75rem !important;
+            border-radius: 9px !important;
+            font-size: 0.88rem !important;
+          }
+          [data-testid="stChatMessageContent"] p,
+          [data-testid="stChatMessageContent"] li,
+          [data-testid="stChatMessageContent"] span,
+          [data-testid="stChatMessageContent"] div {
+            font-size: 0.82rem !important;
+            line-height: 1.56 !important;
+            color: #1E293B;
+          }
+          [data-testid="stChatMessageContent"] p {
+            margin: 0 0 0.36rem 0 !important;
+          }
+          [data-testid="stChatMessageContent"] p:last-child {
+            margin-bottom: 0 !important;
+          }
+          [data-testid="stChatMessageContent"] h1 {
+            font-size: 0.94rem !important;
+            font-weight: 800 !important;
+            color: #0F2744 !important;
+            margin: 0.45rem 0 0.20rem 0 !important;
+            line-height: 1.35 !important;
+          }
+          [data-testid="stChatMessageContent"] h2 {
+            font-size: 0.88rem !important;
+            font-weight: 800 !important;
+            color: #0F2744 !important;
+            margin: 0.42rem 0 0.18rem 0 !important;
+            line-height: 1.35 !important;
+          }
+          [data-testid="stChatMessageContent"] h3,
+          [data-testid="stChatMessageContent"] h4 {
+            font-size: 0.84rem !important;
+            font-weight: 700 !important;
+            color: #1E3A8A !important;
+            margin: 0.35rem 0 0.15rem 0 !important;
+            line-height: 1.35 !important;
+          }
+          [data-testid="stChatMessageContent"] ul,
+          [data-testid="stChatMessageContent"] ol {
+            margin: 0.14rem 0 0.38rem 0 !important;
+            padding-left: 1.15rem !important;
+          }
+          [data-testid="stChatMessageContent"] li {
+            margin-bottom: 0.18rem !important;
+          }
+          [data-testid="stChatMessageContent"] strong {
+            color: #0F172A;
+            font-weight: 700;
+          }
+          [data-testid="stChatMessageContent"] code {
+            font-size: 0.75rem !important;
+            padding: 1px 4px;
+            border-radius: 4px;
+            background: #F1F5F9;
+          }
+          [data-testid="stChatMessageContent"] hr {
+            margin: 0.42rem 0 !important;
+            border-color: #E2E8F0 !important;
+          }
+          .chat-cite-wrap {
+            margin-top: 6px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+          }
+          .chat-cite-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            padding: 2px 7px;
+            border-radius: 999px;
+            background: #F1F5F9;
+            color: #1E40AF;
+            border: 1px solid #DBEAFE;
+            font-size: 0.69rem !important;
+            font-weight: 600;
+            line-height: 1.3 !important;
+          }
+          [data-testid="stChatMessage"] [data-testid="stExpander"] summary {
+            font-size: 0.74rem !important;
+            padding: 3px 8px !important;
+          }
+          .health-panel {
+            background: #FFFFFF;
+            border: 1px solid #E2E8F0;
+            border-radius: 11px;
+            padding: 10px 12px;
+            margin: 8px 0 10px 0;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+          }
+          .health-panel-title {
+            font-size: 0.78rem;
+            font-weight: 800;
+            color: #0F2744;
+            padding-bottom: 6px;
+            margin-bottom: 6px;
+            border-bottom: 1px solid #F1F5F9;
+          }
+          .health-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            padding: 4px 0;
+            font-size: 0.75rem;
+            border-bottom: 1px dashed #F1F5F9;
+          }
+          .health-row:last-child {
+            border-bottom: none;
+          }
+          .health-key {
+            color: #475569;
+            font-weight: 600;
+            white-space: nowrap;
+          }
+          .health-badge {
+            display: inline-block;
+            padding: 2px 7px;
+            border-radius: 999px;
+            font-size: 0.69rem;
+            font-weight: 700;
+            white-space: nowrap;
+            max-width: 155px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .hb-green  { background: #ECFDF5; color: #047857; border: 1px solid #A7F3D0; }
+          .hb-purple { background: #F5F3FF; color: #6D28D9; border: 1px solid #DDD6FE; }
+          .hb-amber  { background: #FFFBEB; color: #B45309; border: 1px solid #FDE68A; }
+          .hb-slate  { background: #F1F5F9; color: #475569; border: 1px solid #CBD5E1; }
+          .health-note {
+            margin-top: 6px;
+            padding-top: 6px;
+            border-top: 1px solid #F1F5F9;
+            font-size: 0.69rem;
+            color: #64748B;
+            line-height: 1.4;
+            word-break: break-word;
           }
           header[data-testid="stHeader"] {
             background: rgba(248, 250, 252, 0.92);
@@ -877,6 +1063,138 @@ def _render_superstore_logo_svg(compact: bool = False) -> str:
     )
 
 
+def _render_admin_health_panel(
+    strategy_plan: StrategyPlan | None = None,
+    graph_data: dict[str, Any] | None = None,
+    force_offline: bool = False,
+) -> None:
+    """Render live AI/RAG/Qdrant/Neo4j/Parser/Guardrail status badges in sidebar admin mode."""
+    import streamlit as st
+
+    rows: list[tuple[str, str, str]] = []
+
+    # 1. LLM status
+    if strategy_plan is not None:
+        if strategy_plan.execution_mode != "offline_rule_based":
+            raw_model = str(strategy_plan.model_name or "NVIDIA NIM")
+            short_model = raw_model.split("/")[-1][:18]
+            rows.append(("LLM 모델", f"🟢 Live · {short_model}", "hb-green"))
+        else:
+            rows.append(("LLM 모델", "🟡 규칙 엔진", "hb-amber"))
+    else:
+        if not force_offline and get_api_key("NVIDIA_API_KEY"):
+            rows.append(("LLM 모델", "🟢 NVIDIA NIM 준비", "hb-green"))
+        elif not force_offline and (
+            get_api_key("ANTHROPIC_API_KEY") or get_api_key("GEMINI_API_KEY")
+        ):
+            rows.append(("LLM 모델", "🟢 Live AI 준비", "hb-green"))
+        else:
+            rows.append(("LLM 모델", "🟡 오프라인 대기", "hb-amber"))
+
+    # 2. RAG retrieval mode
+    rag_mode = strategy_plan.rag_mode if strategy_plan is not None else ""
+    if not rag_mode:
+        for chat_msg in reversed(st.session_state.get("sales_chat_messages", [])):
+            if chat_msg.get("role") == "assistant" and chat_msg.get("retrieval_mode"):
+                rag_mode = str(chat_msg["retrieval_mode"])
+                break
+    if rag_mode in ("nvidia_embed_rerank", "qdrant_nvidia_rerank"):
+        rows.append(("RAG 검색", "🟢 2단계 NVIDIA", "hb-green"))
+    elif rag_mode in ("nvidia_embed", "qdrant_nvidia_embed"):
+        rows.append(("RAG 검색", "🟢 NVIDIA 임베딩", "hb-green"))
+    elif rag_mode == "qdrant_local_hash":
+        rows.append(("RAG 검색", "🟣 Qdrant 로컬벡터", "hb-purple"))
+    elif rag_mode == "keyword_tfidf":
+        rows.append(("RAG 검색", "🟡 TF-IDF 폴백", "hb-amber"))
+    elif not force_offline and get_api_key("NVIDIA_API_KEY"):
+        rows.append(("RAG 검색", "🟢 2단계 NVIDIA 준비", "hb-green"))
+    else:
+        rows.append(("RAG 검색", "🟡 TF-IDF 대기", "hb-amber"))
+
+    # 3. Qdrant Vector Store
+    vec_mode = get_active_vector_store_mode()
+    if vec_mode == "qdrant_cloud":
+        rows.append(("Qdrant", "🟢 Cloud Live", "hb-green"))
+    elif vec_mode == "qdrant_memory":
+        rows.append(("Qdrant", "🟣 In-Memory 활성", "hb-purple"))
+    else:
+        rows.append(("Qdrant", "🟡 로컬 폴백", "hb-amber"))
+
+    # 4. Neo4j Graph DB
+    if graph_data is not None:
+        nc = int(graph_data.get("node_count", 0))
+        ec = int(graph_data.get("edge_count", 0))
+        if graph_data.get("graph_mode") == "neo4j_live":
+            rows.append(("Neo4j", f"🟢 AuraDB ({nc}N/{ec}E)", "hb-green"))
+        else:
+            rows.append(("Neo4j", f"🟡 인메모리 ({nc}N/{ec}E)", "hb-amber"))
+    else:
+        if is_neo4j_configured():
+            rows.append(("Neo4j", "🟣 AuraDB 설정됨", "hb-purple"))
+        else:
+            rows.append(("Neo4j", "🟡 인메모리 대기", "hb-amber"))
+
+    # 5. Archive docs & PDF/Fuzzy parsers
+    kb_count = (
+        sum(
+            1
+            for p in DEFAULT_KB_DIR.iterdir()
+            if p.is_file() and p.suffix.lower() in (".md", ".txt", ".pdf")
+        )
+        if DEFAULT_KB_DIR.exists()
+        else 0
+    )
+    total_kb = kb_count + len(st.session_state.get("extra_policy_docs", []))
+    has_pdf = importlib.util.find_spec("pdfplumber") is not None
+    has_fuzzy = importlib.util.find_spec("rapidfuzz") is not None
+    if has_pdf and has_fuzzy:
+        rows.append(("아카이브·파서", f"🟢 KB {total_kb}종 · PDF·퍼지", "hb-green"))
+    else:
+        rows.append(("아카이브·파서", f"🟡 KB {total_kb}종 (일부 미설치)", "hb-amber"))
+
+    # 6. Grounding & Policy Guardrails
+    if strategy_plan is not None:
+        v_cnt = strategy_plan.verified_count
+        t_cnt = strategy_plan.total_strategies
+        if v_cnt == t_cnt and strategy_plan.overall_policy_compliant:
+            rows.append(("검증 가드레일", f"🟢 수치 {v_cnt}/{t_cnt} · 내규 OK", "hb-green"))
+        else:
+            rows.append(("검증 가드레일", f"🟡 수치 {v_cnt}/{t_cnt} · 확인", "hb-amber"))
+    else:
+        rows.append(("검증 가드레일", "⚪ CSV 업로드 대기", "hb-slate"))
+
+    rows_html = "".join(
+        f"<div class='health-row'>"
+        f"<span class='health-key'>{html.escape(k)}</span>"
+        f"<span class='health-badge {tone}' title='{html.escape(badge)}'>{html.escape(badge)}</span>"
+        f"</div>"
+        for k, badge, tone in rows
+    )
+
+    notes: list[str] = []
+    if strategy_plan is not None and strategy_plan.fallback_reason:
+        notes.append(f"LLM 폴백 사유: {str(strategy_plan.fallback_reason)[:95]}")
+    if graph_data is not None and graph_data.get("neo4j_note"):
+        notes.append(f"Neo4j: {str(graph_data['neo4j_note'])[:105]}")
+
+    note_html = (
+        "<div class='health-note'>"
+        + "<br/>".join(html.escape(n) for n in notes)
+        + "</div>"
+        if notes
+        else ""
+    )
+
+    st.markdown(
+        "<div class='health-panel'>"
+        "<div class='health-panel-title'>📡 실시간 시스템 연동 상태</div>"
+        f"{rows_html}"
+        f"{note_html}"
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def _render_sales_chatbot_panel(
     summary: dict[str, Any] | None,
     graph_data: dict[str, Any] | None,
@@ -890,7 +1208,8 @@ def _render_sales_chatbot_panel(
 
     st.markdown(
         "<div class='chat-rail-header'>"
-        "<div class='chat-rail-title'>💬 Superstore 세일즈 어시스턴트</div>"
+        "<div class='chat-rail-title'><span class='chat-live-dot'></span> Superstore 세일즈 어시스턴트</div>"
+        "<span class='chat-rail-tag'>사내 내규 코치</span>"
         "</div>",
         unsafe_allow_html=True,
     )
@@ -941,20 +1260,21 @@ def _render_sales_chatbot_panel(
         st.session_state.pop("sales_chat_messages", None)
         st.rerun()
 
-    chat_box = st.container(height=390, border=True)
+    chat_box = st.container(height=415, border=True)
     with chat_box:
         for msg in st.session_state["sales_chat_messages"]:
-            with st.chat_message(msg["role"]):
+            avatar_icon = "🔷" if msg["role"] == "assistant" else "👤"
+            with st.chat_message(msg["role"], avatar=avatar_icon):
                 st.markdown(msg["content"])
                 if msg["role"] == "assistant":
                     cites = msg.get("citations") or []
                     if cites:
                         cite_pills = "".join(
-                            f"<span class='pill pill-live'>📄 {html.escape(c)}</span>"
+                            f"<span class='chat-cite-pill'>📄 {html.escape(c)}</span>"
                             for c in cites
                         )
                         st.markdown(
-                            f"<div style='margin-top:4px;'>{cite_pills}</div>",
+                            f"<div class='chat-cite-wrap'>{cite_pills}</div>",
                             unsafe_allow_html=True,
                         )
                     snippets = msg.get("evidence_snippets") or []
@@ -1231,10 +1551,24 @@ def main() -> None:
                 st.session_state["use_sample_data"] = True
                 st.rerun()
 
+            st.markdown("---")
+            admin_mode_w = st.toggle(
+                "🔧 관리자 · 시스템 진단 보기",
+                value=False,
+                key="admin_diagnostic_mode",
+                help="LLM·RAG·Qdrant·Neo4j·가드레일 실시간 연동 상태를 확인합니다.",
+            )
+            if admin_mode_w:
+                _render_admin_health_panel(
+                    strategy_plan=None,
+                    graph_data=None,
+                    force_offline=not has_api_key_w,
+                )
+
         _render_welcome_screen(
             extra_policy_docs=welcome_extra_docs,
             force_offline=not has_api_key_w,
-            admin_mode=False,
+            admin_mode=admin_mode_w,
         )
         return
 
@@ -1693,6 +2027,13 @@ def main() -> None:
         st.sidebar.success("AI 전략 재분석 및 수치 검증을 완료했습니다.")
 
     strategy_plan: StrategyPlan = st.session_state["strategy_plan"]
+    if admin_mode:
+        with st.sidebar:
+            _render_admin_health_panel(
+                strategy_plan=strategy_plan,
+                graph_data=graph_data,
+                force_offline=force_offline,
+            )
 
     # Single-row Executive Header (PDF/HTML download buttons rendered right after Dual-View selection below)
     # Wait: resolve Dual-View scope first so reports & PDF always reflect the currently selected closing month!

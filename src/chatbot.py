@@ -119,6 +119,13 @@ def _strip_think_tags(text: str) -> str:
     return cleaned
 
 
+def _normalize_chatbot_markdown(text: str) -> str:
+    """Downgrade oversized # headings to bold lines so narrow chat panes stay proportionate."""
+    normalized = re.sub(r"(?m)^\s*#{1,4}\s+(.+?)\s*$", r"**\1**", text or "")
+    normalized = re.sub(r"\n{3,}", "\n\n", normalized)
+    return normalized.strip()
+
+
 def _is_question_in_archive_scope(
     question: str,
     chunks: Sequence[PolicyChunk],
@@ -342,11 +349,14 @@ def _call_sales_coach_llm(
     system_prompt = (
         "당신은 우리 회사 세일즈 팀원(영업 담당자)을 지원하는 '사내 영업 내규·아카이브 코치'입니다.\n"
         "엄격한 원칙:\n"
-        "1. 반드시 아래 [사내 아카이브 근거]와 [실측 영업 수치] 안에 적힌 내용만 근거로 답변하세요.\n"
+        "1. 반드시 아래 근거 자료와 실측 영업 수치에 적힌 내용만 근거로 답변하세요.\n"
         "2. 사내 문서에 없는 할인 규정, 임의 승인권자, 임의 번들 상품, 존재하지 않는 숫자를 절대 지어내지 마세요(환각 금지).\n"
         "3. 근거에 없는 항목을 질문받으면 '현재 사내 영업 아카이브에 해당 기준이 등록되어 있지 않아 영업기획팀 확인이 필요합니다'라고 솔직히 답하세요.\n"
-        "4. 답변 끝이나 본문 중에 참고한 [파일명 · 조항/페이지] 출처를 반드시 명시하고, 세일즈 팀원이 현장에서 바로 쓸 수 있게 간결하고 실무적으로 답하세요.\n"
-        "5. 기술 스택 이름(Qdrant, Neo4j, 임베딩, 리랭커 등)은 절대 언급하지 말고 비즈니스 용어만 사용하세요."
+        "4. 답변 본문 또는 끝에 참고한 [파일명 · 조항/페이지] 출처를 반드시 명시하고, 세일즈 팀원이 현장에서 바로 쓸 수 있게 간결하고 실무적으로 답하세요.\n"
+        "5. 기술 스택 이름(Qdrant, Neo4j, 임베딩, 리랭커 등)은 절대 언급하지 말고 비즈니스 용어만 사용하세요.\n"
+        "6. 좁은 사이드 챗봇 창에 표시되므로 큰 마크다운 제목(#, ##, ###)은 쓰지 말고, **굵은 소제목**과 짧은 글머리 기호(-)로 간결하게 구성하세요.\n"
+        "7. '시즌ality' 같은 어색한 한영 혼용어나 내부 프롬프트 라벨('[사내 아카이브 근거]', '[실측 영업 수치]')을 그대로 출력하지 말고 자연스러운 한국어 비즈니스 문장으로 답하세요.\n"
+        "8. 핵심 결론을 첫 1~2문장으로 먼저 제시한 뒤, 세부 기준·승인 절차·추천 대안을 항목별로 정리하세요."
     )
 
     user_prompt = (
@@ -374,7 +384,7 @@ def _call_sales_coach_llm(
                 }
             resp = client.chat.completions.create(**kwargs)
             raw = resp.choices[0].message.content or ""
-            cleaned = _strip_think_tags(raw)
+            cleaned = _normalize_chatbot_markdown(_strip_think_tags(raw))
             if cleaned:
                 return cleaned
         except Exception as exc:
