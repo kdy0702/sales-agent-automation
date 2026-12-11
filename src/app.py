@@ -288,27 +288,6 @@ def _inject_custom_css() -> None:
             align-items: center;
             gap: 12px;
           }
-          .guide-card {
-            background: #FFFFFF;
-            border: 1px solid #DBEAFE;
-            border-top: 4px solid #1D4ED8;
-            border-radius: 14px;
-            padding: 16px 18px;
-            box-shadow: 0 4px 16px rgba(15, 39, 68, 0.05);
-          }
-          .guide-title {
-            font-size: 1.02rem;
-            font-weight: 800;
-            color: #0F2744;
-            margin-bottom: 10px;
-          }
-          .guide-item {
-            background: #F8FAFC;
-            border: 1px solid #E2E8F0;
-            border-radius: 10px;
-            padding: 10px 12px;
-            margin-bottom: 8px;
-          }
           .chat-rail-header {
             background: linear-gradient(135deg, #0F2744 0%, #1E3A8A 100%);
             color: #FFFFFF;
@@ -1051,7 +1030,7 @@ def _render_welcome_screen(
     force_offline: bool = True,
     admin_mode: bool = False,
 ) -> None:
-    """Render Superstore Sales Pulse welcome screen: Logo Hero, Upload + Side Guide, & Right Chatbot."""
+    """Render Superstore Sales Pulse welcome screen: Logo Hero, CSV Uploader & Right Chatbot."""
     import streamlit as st
 
     st.markdown(
@@ -1081,23 +1060,6 @@ def _render_welcome_screen(
             max-width: 640px;
             line-height: 1.55;
           }
-          .welcome-step-num {
-            font-size: 0.72rem;
-            font-weight: 800;
-            color: #1D4ED8;
-            margin-bottom: 2px;
-          }
-          .welcome-step-title {
-            font-size: 0.88rem;
-            font-weight: 700;
-            color: #0F172A;
-            margin-bottom: 2px;
-          }
-          .welcome-step-body {
-            font-size: 0.77rem;
-            color: #64748B;
-            line-height: 1.4;
-          }
         </style>
         """,
         unsafe_allow_html=True,
@@ -1124,118 +1086,92 @@ def _render_welcome_screen(
         if error_msg:
             st.error(error_msg)
 
-        upload_col, guide_col = st.columns([1.3, 1.0], gap="medium")
-        with upload_col:
-            welcome_sales_files = st.file_uploader(
-                "여기에 영업 실적 CSV 파일을 1~12개 이상 드래그하거나 선택하세요",
+        welcome_sales_files = st.file_uploader(
+            "여기에 영업 실적 CSV 파일을 1~12개 이상 드래그하거나 선택하세요",
+            type=["csv"],
+            accept_multiple_files=True,
+            key="welcome_sales_uploader",
+        )
+        with st.expander("월간 목표 매출 CSV도 함께 업로드하기 (선택)", expanded=False):
+            welcome_targets = st.file_uploader(
+                "목표 매출 CSV (Year-Month, Region, Category, Target_Sales)",
                 type=["csv"],
-                accept_multiple_files=True,
-                key="welcome_sales_uploader",
+                key="welcome_targets_uploader",
             )
-            with st.expander("월간 목표 매출 CSV도 함께 업로드하기 (선택)", expanded=False):
-                welcome_targets = st.file_uploader(
-                    "목표 매출 CSV (Year-Month, Region, Category, Target_Sales)",
-                    type=["csv"],
-                    key="welcome_targets_uploader",
-                )
 
-            if welcome_sales_files:
-                payloads = [(f.name, f.getvalue()) for f in welcome_sales_files]
-                merged_df, merged_rep, loaded_names, err_msgs = load_and_merge_uploaded_sales(
-                    payloads, existing_df=None
-                )
-                for msg in err_msgs:
-                    st.error(msg)
-                if merged_df is not None and not merged_df.empty:
-                    st.session_state["loaded_sales_df"] = merged_df
-                    st.session_state["loaded_file_names"] = loaded_names
-                    st.session_state["loaded_validation_report"] = merged_rep
-                    st.session_state["use_sample_data"] = False
-                    if welcome_targets is not None:
-                        t_bytes = welcome_targets.getvalue()
-                        t_df, _, t_err = load_uploaded_csv_safely(
-                            t_bytes, welcome_targets.name, kind="targets"
-                        )
-                        if t_err or t_df is None:
-                            st.warning(f"목표 CSV를 건너뛰었습니다: {t_err}")
-                        else:
-                            st.session_state["uploaded_targets_bytes"] = t_bytes
-                            st.session_state["uploaded_targets_name"] = welcome_targets.name
-                    for cache_key in (
-                        "uploaded_sales_bytes",
-                        "uploaded_sales_name",
-                        "active_data_signature",
-                        "strategy_plan",
-                        "report_html",
-                        "report_pdf_bytes",
-                        "filter_years",
-                        "filter_months",
-                        "filter_regions",
-                        "filter_categories",
-                        "selected_closing_month",
-                    ):
-                        st.session_state.pop(cache_key, None)
-                    st.rerun()
-
-            sample_path = resolve_csv_path(DEFAULT_SALES_PATH)
-            if st.button(
-                "🚀 기본 샘플 데이터(Superstore)로 바로 체험하기",
-                type="primary",
-                use_container_width=True,
-                key="welcome_sample_btn",
-            ):
-                if not sample_path.exists():
-                    st.error(
-                        "기본 샘플 데이터(Sample - Superstore.csv)를 찾을 수 없습니다. "
-                        "왼쪽 업로더를 통해 CSV 파일을 직접 업로드해 주세요."
+        if welcome_sales_files:
+            payloads = [(f.name, f.getvalue()) for f in welcome_sales_files]
+            merged_df, merged_rep, loaded_names, err_msgs = load_and_merge_uploaded_sales(
+                payloads, existing_df=None
+            )
+            for msg in err_msgs:
+                st.error(msg)
+            if merged_df is not None and not merged_df.empty:
+                st.session_state["loaded_sales_df"] = merged_df
+                st.session_state["loaded_file_names"] = loaded_names
+                st.session_state["loaded_validation_report"] = merged_rep
+                st.session_state["use_sample_data"] = False
+                if welcome_targets is not None:
+                    t_bytes = welcome_targets.getvalue()
+                    t_df, _, t_err = load_uploaded_csv_safely(
+                        t_bytes, welcome_targets.name, kind="targets"
                     )
-                else:
-                    st.session_state["use_sample_data"] = True
-                    for cache_key in (
-                        "uploaded_sales_bytes",
-                        "uploaded_sales_name",
-                        "uploaded_targets_bytes",
-                        "uploaded_targets_name",
-                        "active_data_signature",
-                        "strategy_plan",
-                        "report_html",
-                        "report_pdf_bytes",
-                        "filter_years",
-                        "filter_months",
-                        "filter_regions",
-                        "filter_categories",
-                    ):
-                        st.session_state.pop(cache_key, None)
-                    st.rerun()
+                    if t_err or t_df is None:
+                        st.warning(f"목표 CSV를 건너뛰었습니다: {t_err}")
+                    else:
+                        st.session_state["uploaded_targets_bytes"] = t_bytes
+                        st.session_state["uploaded_targets_name"] = welcome_targets.name
+                for cache_key in (
+                    "uploaded_sales_bytes",
+                    "uploaded_sales_name",
+                    "active_data_signature",
+                    "strategy_plan",
+                    "report_html",
+                    "report_pdf_bytes",
+                    "filter_years",
+                    "filter_months",
+                    "filter_regions",
+                    "filter_categories",
+                    "selected_closing_month",
+                ):
+                    st.session_state.pop(cache_key, None)
+                st.rerun()
 
-        with guide_col:
-            st.markdown(
-                """
-                <div class="guide-card">
-                  <div class="guide-title">📌 시작 안내</div>
-                  <div class="guide-item">
-                    <div class="welcome-step-num">STEP 01 · 데이터 자동 정제</div>
-                    <div class="welcome-step-title">1~12개월 CSV 일괄 · 누적 분석</div>
-                    <div class="welcome-step-body">인코딩 자동 인식 및 날짜·음수·할인율 오류를 안전하게 검증합니다.</div>
-                  </div>
-                  <div class="guide-item">
-                    <div class="welcome-step-num">STEP 02 · 3중 리스크 진단</div>
-                    <div class="welcome-step-title">허수 매출 · 목표 미달 즉시 포착</div>
-                    <div class="welcome-step-body">고할인(20%↑) 적자 품목과 권역별 급락 구간을 자동 탐지합니다.</div>
-                  </div>
-                  <div class="guide-item" style="margin-bottom:0;">
-                    <div class="welcome-step-num">STEP 03 · 내규 전략 &amp; PDF</div>
-                    <div class="welcome-step-title">사내 내규 준수 실행안 · 보고서</div>
-                    <div class="welcome-step-body">오른쪽 챗봇에서 CSV 업로드 전에도 사내 내규·번들을 바로 질문하세요.</div>
-                  </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            st.caption(
-                "필수 컬럼: `Order ID`, `Order Date`, `Region`, `Category`, `Sub-Category`, "
-                "`Sales`, `Quantity`, `Discount`, `Profit`"
-            )
+        sample_path = resolve_csv_path(DEFAULT_SALES_PATH)
+        if st.button(
+            "🚀 기본 샘플 데이터(Superstore)로 바로 체험하기",
+            type="primary",
+            use_container_width=True,
+            key="welcome_sample_btn",
+        ):
+            if not sample_path.exists():
+                st.error(
+                    "기본 샘플 데이터(Sample - Superstore.csv)를 찾을 수 없습니다. "
+                    "위의 업로더를 통해 CSV 파일을 직접 업로드해 주세요."
+                )
+            else:
+                st.session_state["use_sample_data"] = True
+                for cache_key in (
+                    "uploaded_sales_bytes",
+                    "uploaded_sales_name",
+                    "uploaded_targets_bytes",
+                    "uploaded_targets_name",
+                    "active_data_signature",
+                    "strategy_plan",
+                    "report_html",
+                    "report_pdf_bytes",
+                    "filter_years",
+                    "filter_months",
+                    "filter_regions",
+                    "filter_categories",
+                ):
+                    st.session_state.pop(cache_key, None)
+                st.rerun()
+
+        st.caption(
+            "필수 컬럼: `Order ID`, `Order Date`, `Region`, `Category`, `Sub-Category`, "
+            "`Sales`, `Quantity`, `Discount`, `Profit`"
+        )
 
     with right_chat:
         _render_sales_chatbot_panel(
@@ -1275,7 +1211,7 @@ def main() -> None:
                 unsafe_allow_html=True,
             )
             st.markdown("---")
-            with st.expander("사내 규정 · 영업 아카이브 문서 (.md / .txt / .pdf)", expanded=False):
+            with st.expander("📚 적용 중인 사내 영업 아카이브", expanded=False):
                 builtin_kb_files = (
                     sorted(
                         p.name
@@ -1286,25 +1222,13 @@ def main() -> None:
                     else []
                 )
                 if builtin_kb_files:
-                    st.caption(
-                        f"기본 반영 사내 아카이브 ({len(builtin_kb_files)}종): "
-                        + ", ".join(builtin_kb_files)
-                    )
-                welcome_policies = st.file_uploader(
-                    "추가 규정/지침 업로드 (.md / .txt / .pdf)",
-                    type=["md", "txt", "pdf"],
-                    accept_multiple_files=True,
-                    key="welcome_policy_uploader",
+                    st.caption(f"현재 반영 문서 ({len(builtin_kb_files)}종):")
+                    for fname in builtin_kb_files:
+                        st.caption(f"• {fname}")
+                st.info(
+                    "신규·개정 사내 규정(`.md` / `.txt` / `.pdf`)은 지정 경로(`knowledge_base/`)에 "
+                    "파일을 등록하면 자동으로 반영됩니다."
                 )
-                if welcome_policies is not None:
-                    w_docs: list[tuple[str, str]] = []
-                    for f in welcome_policies:
-                        d_txt, d_err = decode_policy_document(f.name, f.getvalue())
-                        if d_err:
-                            st.warning(d_err)
-                        elif d_txt.strip():
-                            w_docs.append((f.name, d_txt))
-                    st.session_state["extra_policy_docs"] = w_docs
             welcome_extra_docs: list[tuple[str, str]] = st.session_state.get(
                 "extra_policy_docs", []
             )
@@ -1567,7 +1491,7 @@ def main() -> None:
             f"거래 항목 <strong>{len(filtered_sales):,}건</strong></div>",
             unsafe_allow_html=True,
         )
-        with st.expander("사내 규정 · 영업 아카이브 문서 (.md / .txt / .pdf)", expanded=False):
+        with st.expander("📚 적용 중인 사내 영업 아카이브", expanded=False):
             builtin_kb_files = (
                 sorted(
                     p.name
@@ -1578,31 +1502,19 @@ def main() -> None:
                 else []
             )
             if builtin_kb_files:
+                st.caption(f"기본 반영 문서 ({len(builtin_kb_files)}종):")
+                for fname in builtin_kb_files:
+                    st.caption(f"• {fname}")
+            st.info(
+                "신규·개정 사내 규정(`.md` / `.txt` / `.pdf`)은 지정 경로(`knowledge_base/`)에 "
+                "파일을 등록하면 자동으로 반영됩니다."
+            )
+            cur_extra = st.session_state.get("extra_policy_docs", [])
+            if cur_extra:
                 st.caption(
-                    f"기본 반영 사내 아카이브 ({len(builtin_kb_files)}종): "
-                    + ", ".join(builtin_kb_files)
+                    "관리자 테스트 문서 적용 중: "
+                    + ", ".join(name for name, _ in cur_extra)
                 )
-            uploaded_policies = st.file_uploader(
-                "추가 정책/조직문화 문서 업로드 (예: q4_profit_guideline.md / .pdf)",
-                type=["md", "txt", "pdf"],
-                accept_multiple_files=True,
-                key="sidebar_policy_uploader",
-            )
-            if uploaded_policies is not None:
-                decoded_docs: list[tuple[str, str]] = []
-                for f in uploaded_policies:
-                    doc_text, doc_err = decode_policy_document(f.name, f.getvalue())
-                    if doc_err:
-                        st.warning(doc_err)
-                    elif doc_text.strip():
-                        decoded_docs.append((f.name, doc_text))
-                st.session_state["extra_policy_docs"] = decoded_docs
-            extra_policy_docs: list[tuple[str, str]] = st.session_state.get(
-                "extra_policy_docs", []
-            )
-            if extra_policy_docs:
-                names_joined = ", ".join(name for name, _ in extra_policy_docs)
-                st.caption(f"추가 반영 문서({len(extra_policy_docs)}건): {names_joined}")
 
         st.subheader("영업 전략 · 보고서 실행")
         has_api_key = bool(
@@ -1618,10 +1530,34 @@ def main() -> None:
             "🔧 관리자 · 시스템 진단 보기",
             value=False,
             key="admin_diagnostic_mode",
-            help="개발·아키텍처 진단용(지식 그래프·벡터/LLM 엔진 상태) 화면을 표시합니다.",
+            help="개발·아키텍처 진단용(지식 그래프·임시 규정 테스트·엔진 상태) 화면을 표시합니다.",
         )
         neo4j_ready = is_neo4j_configured()
         if admin_mode:
+            with st.expander("임시 규정 문서 테스트 업로드 (관리자 시연용)", expanded=False):
+                uploaded_policies = st.file_uploader(
+                    "테스트용 규정/지침 업로드 (.md / .txt / .pdf)",
+                    type=["md", "txt", "pdf"],
+                    accept_multiple_files=True,
+                    key="sidebar_policy_uploader",
+                )
+                if uploaded_policies is not None:
+                    decoded_docs: list[tuple[str, str]] = []
+                    for f in uploaded_policies:
+                        doc_text, doc_err = decode_policy_document(f.name, f.getvalue())
+                        if doc_err:
+                            st.warning(doc_err)
+                        elif doc_text.strip():
+                            decoded_docs.append((f.name, doc_text))
+                    st.session_state["extra_policy_docs"] = decoded_docs
+                if st.session_state.get("extra_policy_docs") and st.button(
+                    "임시 테스트 문서 해제",
+                    use_container_width=True,
+                    key="clear_admin_extra_policy",
+                ):
+                    st.session_state.pop("extra_policy_docs", None)
+                    st.rerun()
+
             force_offline = st.checkbox(
                 "규칙 기반 오프라인 모드 사용",
                 value=not has_api_key,
@@ -1635,6 +1571,10 @@ def main() -> None:
         else:
             force_offline = not has_api_key
             sync_neo4j_btn = False
+
+    extra_policy_docs: list[tuple[str, str]] = st.session_state.get(
+        "extra_policy_docs", []
+    )
 
     filter_sig = (
         source_label,
