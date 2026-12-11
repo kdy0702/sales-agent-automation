@@ -36,6 +36,12 @@ from src.analytics import (
     compute_monthly_closing_view,
     simulate_discount_cap_impact,
 )
+from src.graph_rag import (
+    build_plotly_knowledge_graph,
+    build_sales_knowledge_graph,
+    format_graph_context_for_llm,
+    is_neo4j_configured,
+)
 from src.ingestion import (
     MissingRequiredColumnsError,
     ensure_targets_for_sales,
@@ -786,6 +792,8 @@ def _clear_loaded_data() -> None:
         "strategy_filter_signature",
         "cached_summary_sig",
         "cached_summary",
+        "cached_graph_sig",
+        "cached_graph_data",
         "last_analysis_status",
         "policy_diff_notes",
         "strategy_plan",
@@ -1363,6 +1371,12 @@ def main() -> None:
         )
         run_strategy_btn = st.button("AI 전략 재분석", use_container_width=True)
         run_report_btn = st.button("임원 보고서 재생성", use_container_width=True)
+        neo4j_ready = is_neo4j_configured()
+        sync_neo4j_btn = st.button(
+            "Neo4j AuraDB 그래프 동기화" if neo4j_ready else "지식 그래프 새로고침",
+            use_container_width=True,
+            help="NEO4J_URI/PASSWORD 설정 시 AuraDB로 동기화하고, 미설정 시 인메모리 지식 그래프로 분석합니다.",
+        )
 
     filter_sig = (
         source_label,
@@ -1388,6 +1402,29 @@ def main() -> None:
         (name, hashlib.md5(txt.encode("utf-8")).hexdigest()[:8])
         for name, txt in extra_policy_docs
     )
+    graph_sig = (filter_sig, extra_docs_sig)
+    if (
+        sync_neo4j_btn
+        or st.session_state.get("cached_graph_sig") != graph_sig
+        or not isinstance(st.session_state.get("cached_graph_data"), dict)
+    ):
+        graph_data = build_sales_knowledge_graph(
+            sales_df=filtered_sales,
+            summary=summary,
+            extra_policy_docs=extra_policy_docs,
+            sync_neo4j=bool(sync_neo4j_btn or neo4j_ready),
+        )
+        st.session_state["cached_graph_sig"] = graph_sig
+        st.session_state["cached_graph_data"] = graph_data
+        if sync_neo4j_btn:
+            st.sidebar.info(
+                graph_data.get("neo4j_note")
+                or "인메모리 지식 그래프를 최신 데이터 기준으로 갱신했습니다."
+            )
+    else:
+        graph_data = st.session_state["cached_graph_data"]
+
+    graph_context_str = format_graph_context_for_llm(graph_data)
     core_ai_signature = (
         source_label,
         len(sales_df),
@@ -1399,12 +1436,13 @@ def main() -> None:
 
     def _run_and_record_strategy(prev_plan: StrategyPlan | None) -> StrategyPlan:
         t0 = time.perf_counter()
-        with st.spinner("NVIDIA NIM + 2단계 RAG로 사내 정책과 실적을 교차 분석 중입니다..."):
+        with st.spinner("NVIDIA NIM + 2단계 RAG + 지식 그래프로 사내 정책과 실적을 교차 분석 중입니다..."):
             new_plan = generate_strategy_plan(
                 summary=summary,
                 output_path=None,
                 offline=force_offline,
                 extra_policy_docs=extra_policy_docs,
+                graph_context=graph_context_str,
             )
         elapsed_sec = round(time.perf_counter() - t0, 2)
         st.session_state["last_analysis_status"] = {
@@ -1637,13 +1675,14 @@ def main() -> None:
                 f"({len(available_months)}개월 · 월평균 매출 **${summary['overall_kpi'].get('monthly_avg_sales', 0.0):,.0f}**)"
             )
 
-    # Main 4 Tabs (100% Korean)
-    tab1, tab2, tab3, tab4 = st.tabs(
+    # Main 5 Tabs (100% Korean)
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(
         [
             "1. 경영진 요약",
             "2. 저성과·할인 리스크 진단",
             "3. AI 영업 전략 & 실행 과제",
             "4. 임원 보고서 미리보기",
+            "5. 지식 그래프 · 번들 탐색 (Neo4j)",
         ]
     )
 
@@ -2291,6 +2330,99 @@ def main() -> None:
             components.html(report_html, height=900, scrolling=True)
         else:
             st.info("사이드바의 '임원 보고서 재생성' 버튼을 눌러 보고서를 생성하세요.")
+
+    with tab5:
+        is_neo4j_live = graph_data.get("graph_mode") == "neo4j_live"
+        graph_badge = (
+            "<span class='pill pill-live'>🟢 Neo4j AuraDB (Live GraphRAG)</span>"
+            if is_neo4j_live
+            else "<span class='pill pill-demo'>🧠 인메모리 지식 그래프 (Neo4j 폴백 모드)</span>"
+        )
+        st.markdown(
+            f"<div class='status-strip'>"
+            f"{graph_badge}"
+            f"<span class='pill pill-ok'>노드 {graph_data.get('node_count', 0)}개 · 관계 {graph_data.get('edge_count', 0)}개</span> "
+            f"다중 홉 적자 원인(권역→주→품목) · 정책 우선순위(OVERRIDES) · 실측 공동구매 번들(CO_PURCHASED_WITH)을 분석합니다."
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        if graph_data.get("neo4j_note"):
+            st.caption(f"ℹ️ Neo4j 상태: {graph_data['neo4j_note']}")
+        elif not graph_data.get("neo4j_configured"):
+            with st.expander("Neo4j AuraDB Free 실시간 DB 연동 가이드 (선택)", expanded=False):
+                st.markdown(
+                    "1. [Neo4j AuraDB Free](https://console.neo4j.io/)에서 무료 인스턴스 생성\n"
+                    "2. `.env` 또는 Streamlit Cloud **Secrets**에 아래 3개 키 등록:\n"
+                    "   ```toml\n"
+                    '   NEO4J_URI = "neo4j+s://xxxxxxxx.databases.neo4j.io"\n'
+                    '   NEO4J_USERNAME = "neo4j"\n'
+                    '   NEO4J_PASSWORD = "your-password"\n'
+                    "   ```\n"
+                    "3. 사이드바의 **Neo4j AuraDB 그래프 동기화** 버튼을 누르면 실측 거래·정책 그래프가 즉시 적재됩니다."
+                )
+
+        st.plotly_chart(
+            build_plotly_knowledge_graph(graph_data),
+            use_container_width=True,
+            config=PLOTLY_CONFIG,
+        )
+
+        g_col1, g_col2 = st.columns(2)
+        with g_col1:
+            st.subheader("정책 거버넌스 & 우선순위 (OVERRIDES)")
+            gov_rules = graph_data.get("policy_governance", {}).get("rules", [])
+            gov_df = pd.DataFrame(
+                [
+                    {
+                        "카테고리": r["category_ko"],
+                        "기본 상한": f"{r['base_cap_pct']:.0f}% ({r['base_doc']})",
+                        "최종 유효 상한": f"{r['effective_cap_pct']:.0f}% ({r['effective_doc']})",
+                        "우선적용 여부": "✅ OVERRIDES 적용" if r["overridden"] else "기본 규정",
+                    }
+                    for r in gov_rules
+                ]
+            )
+            st.dataframe(gov_df, use_container_width=True, hide_index=True)
+
+        with g_col2:
+            st.subheader("실측 기반 공동구매 번들 추천 (CO_PURCHASED_WITH)")
+            bundles = graph_data.get("bundle_recommendations", [])
+            if bundles:
+                bundle_df = pd.DataFrame(
+                    [
+                        {
+                            "적자 품목": b["loss_sub_category_ko"],
+                            "흑자 번들 파트너": b["partner_sub_category_ko"],
+                            "동반 주문 건수": b["co_orders"],
+                            "파트너 누적 이익": f"+${b['partner_total_profit']:,.2f}",
+                            "주문당 평균 이익": f"+${b['partner_avg_profit']:,.2f}",
+                        }
+                        for b in bundles
+                    ]
+                )
+                st.dataframe(bundle_df, use_container_width=True, hide_index=True)
+            else:
+                st.info("현재 필터 구간에서 공동구매 흑자 번들 조합이 탐지되지 않았습니다.")
+
+        st.subheader("다중 홉 적자 원인 경로 (권역 → 주(State) → 세부 품목)")
+        rc_paths = graph_data.get("root_cause_paths", [])
+        if rc_paths:
+            rc_df = pd.DataFrame(
+                [
+                    {
+                        "권역": p["region_ko"],
+                        "주(State)": p["state"],
+                        "카테고리": p["category_ko"],
+                        "적자 세부 품목": p["sub_category_ko"],
+                        "매출액 ($)": f"${p['sales']:,.2f}",
+                        "영업이익 ($)": f"-${abs(p['profit']):,.2f}" if p["profit"] < 0 else f"${p['profit']:,.2f}",
+                        "평균 할인율": f"{p['avg_discount_pct']:.1f}%",
+                        "주문 건수": p["order_count"],
+                    }
+                    for p in rc_paths
+                ]
+            )
+            st.dataframe(rc_df, use_container_width=True, hide_index=True)
 
 
 if __name__ == "__main__":

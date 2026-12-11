@@ -1162,6 +1162,7 @@ def generate_strategy_plan(
     offline: bool = False,
     extra_policy_docs: Sequence[tuple[str, str]] | None = None,
     kb_dir: str | Path = DEFAULT_KB_DIR,
+    graph_context: str = "",
 ) -> StrategyPlan:
     """Generate and grounding-verify M3 sales strategy plan (Pre-LLM RAG + NVIDIA NIM / offline)."""
     summary_dict, source_label = _load_summary_dict(summary)
@@ -1216,6 +1217,10 @@ def generate_strategy_plan(
             if extra_lines:
                 context_lines.append("\n[추가 업로드 특별 지침 (최우선 적용)]")
                 context_lines.extend(extra_lines)
+
+        if graph_context:
+            context_lines.append("\n[지식 그래프 기반 다중 홉 원인 · 규정 우선순위 · 실측 번들 근거]")
+            context_lines.append(graph_context)
 
         policy_allowed_numbers = extract_numbers_from_chunks(combined_context_chunks)
         policy_context = "\n".join(context_lines)
