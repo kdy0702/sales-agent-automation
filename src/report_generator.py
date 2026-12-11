@@ -910,6 +910,8 @@ class _ReportHTMLParser(HTMLParser):
             self._in_diag = True
             self._text_buf = []
         elif tag == "div" and "kpi-card" in cls:
+            if self._in_kpi_card and self._kpi_buf:
+                self._kpi_group.append(" | ".join(self._kpi_buf))
             self._in_kpi_card = True
             self._kpi_buf = []
         elif tag == "li":
@@ -1024,11 +1026,18 @@ def _collapse_ws(text: str) -> str:
 
 
 def _register_reportlab_fonts() -> tuple[str, str]:
-    """Register a Unicode/Korean TTF font for ReportLab if available."""
+    """Register a Unicode/Korean TTF/TTC font for ReportLab, or CID Korean fallback."""
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
-    candidates = [
+    repo_root = Path(__file__).resolve().parent.parent
+    candidates: list[tuple[str, str, Path, Path]] = [
+        (
+            "BundledNanumGothic",
+            "BundledNanumGothicBold",
+            repo_root / "assets" / "fonts" / "NanumGothic.ttf",
+            repo_root / "assets" / "fonts" / "NanumGothicBold.ttf",
+        ),
         (
             "MalgunGothic",
             "MalgunGothicBold",
@@ -1042,26 +1051,75 @@ def _register_reportlab_fonts() -> tuple[str, str]:
             Path("/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf"),
         ),
         (
-            "NotoSansKR",
-            "NotoSansKRBold",
+            "NanumBarunGothic",
+            "NanumBarunGothicBold",
+            Path("/usr/share/fonts/truetype/nanum/NanumBarunGothic.ttf"),
+            Path("/usr/share/fonts/truetype/nanum/NanumBarunGothicBold.ttf"),
+        ),
+        (
+            "NotoSansCJK",
+            "NotoSansCJKBold",
             Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
             Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
         ),
+        (
+            "MacNanumGothic",
+            "MacNanumGothicBold",
+            Path("/Library/Fonts/NanumGothic.ttf"),
+            Path("/Library/Fonts/NanumGothicBold.ttf"),
+        ),
+        (
+            "AppleSDGothicNeo",
+            "AppleSDGothicNeoBold",
+            Path("/System/Library/Fonts/AppleSDGothicNeo.ttc"),
+            Path("/System/Library/Fonts/AppleSDGothicNeo.ttc"),
+        ),
     ]
+
+    # Dynamic scan under /usr/share/fonts when Linux font path differs by distro
+    linux_fonts_dir = Path("/usr/share/fonts")
+    if linux_fonts_dir.exists():
+        for pattern in ("*Nanum*Gothic*.ttf", "*NotoSansKR*.ttf", "*UnDotum*.ttf"):
+            for found in sorted(linux_fonts_dir.rglob(pattern))[:2]:
+                candidates.append(
+                    (
+                        f"Scan_{found.stem}",
+                        f"Scan_{found.stem}",
+                        found,
+                        found,
+                    )
+                )
+
+    def _register_tt(name: str, font_path: Path) -> None:
+        if name in pdfmetrics.getRegisteredFontNames():
+            return
+        if font_path.suffix.lower() == ".ttc":
+            pdfmetrics.registerFont(TTFont(name, str(font_path), subfontIndex=0))
+        else:
+            pdfmetrics.registerFont(TTFont(name, str(font_path)))
+
     for reg_name, bold_name, reg_path, bold_path in candidates:
         if reg_path.exists():
             try:
-                if reg_name not in pdfmetrics.getRegisteredFontNames():
-                    pdfmetrics.registerFont(TTFont(reg_name, str(reg_path)))
+                _register_tt(reg_name, reg_path)
                 if bold_path.exists():
-                    if bold_name not in pdfmetrics.getRegisteredFontNames():
-                        pdfmetrics.registerFont(TTFont(bold_name, str(bold_path)))
+                    _register_tt(bold_name, bold_path)
                 else:
                     bold_name = reg_name
                 return reg_name, bold_name
             except Exception:
                 continue
-    return "Helvetica", "Helvetica-Bold"
+
+    # Guaranteed Korean CID fallback (zero tofu boxes even without system TTF fonts)
+    try:
+        from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+
+        cid_name = "HYSMyeongJo-Medium"
+        if cid_name not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(UnicodeCIDFont(cid_name))
+        return cid_name, cid_name
+    except Exception:
+        return "Helvetica", "Helvetica-Bold"
 
 
 def _build_reportlab_monthly_chart(
@@ -1212,6 +1270,7 @@ def _render_html_to_pdf_reportlab(
         leading=20,
         textColor=colors.HexColor("#0F2744"),
         spaceAfter=4,
+        wordWrap="CJK",
     )
     style_h2 = ParagraphStyle(
         "ExecH2",
@@ -1222,6 +1281,7 @@ def _render_html_to_pdf_reportlab(
         textColor=colors.HexColor("#0F2744"),
         spaceBefore=8,
         spaceAfter=4,
+        wordWrap="CJK",
     )
     style_h3 = ParagraphStyle(
         "ExecH3",
@@ -1232,6 +1292,7 @@ def _render_html_to_pdf_reportlab(
         textColor=colors.HexColor("#B91C1C"),
         spaceBefore=4,
         spaceAfter=2,
+        wordWrap="CJK",
     )
     style_body = ParagraphStyle(
         "ExecBody",
@@ -1241,12 +1302,14 @@ def _render_html_to_pdf_reportlab(
         leading=12,
         textColor=colors.HexColor("#1E293B"),
         spaceAfter=3,
+        wordWrap="CJK",
     )
     style_meta = ParagraphStyle(
         "ExecMeta",
         parent=style_body,
         fontSize=8,
         textColor=colors.HexColor("#64748B"),
+        wordWrap="CJK",
     )
     style_th = ParagraphStyle(
         "ExecTH",
@@ -1255,6 +1318,7 @@ def _render_html_to_pdf_reportlab(
         fontSize=7.5,
         leading=10,
         textColor=colors.white,
+        wordWrap="CJK",
     )
     style_td = ParagraphStyle(
         "ExecTD",
@@ -1262,6 +1326,7 @@ def _render_html_to_pdf_reportlab(
         fontSize=7.5,
         leading=10,
         textColor=colors.HexColor("#0F172A"),
+        wordWrap="CJK",
     )
 
     story: list[Any] = []
@@ -1299,9 +1364,42 @@ def _render_html_to_pdf_reportlab(
             elif btype == "bullet":
                 story.append(Paragraph(f"• {html.escape(blk['text'])}", style_body))
             elif btype == "kpi_summary":
-                story.append(
-                    Paragraph(html.escape(" / ".join(blk["items"])), style_body)
-                )
+                kpi_items = [str(it) for it in blk["items"] if str(it).strip()]
+                if kpi_items:
+                    cols = min(4, len(kpi_items))
+                    kpi_row: list[Paragraph] = []
+                    for item_str in kpi_items[:4]:
+                        parts = [p.strip() for p in item_str.split(" | ") if p.strip()]
+                        if len(parts) >= 2:
+                            cell_html = (
+                                f"<b>{html.escape(parts[0])}</b><br/>"
+                                f"<font size='10' color='#0F2744'><b>{html.escape(parts[1])}</b></font>"
+                            )
+                            if len(parts) >= 3:
+                                cell_html += (
+                                    f"<br/><font size='7' color='#475569'>{html.escape(' · '.join(parts[2:]))}</font>"
+                                )
+                        else:
+                            cell_html = html.escape(item_str)
+                        kpi_row.append(Paragraph(cell_html, style_td))
+                    kpi_tbl = Table([kpi_row], colWidths=[avail_width / cols] * cols)
+                    kpi_tbl.setStyle(
+                        TableStyle(
+                            [
+                                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+                                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                                ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                                ("LINEABOVE", (0, 0), (-1, 0), 2.0, colors.HexColor("#1D4ED8")),
+                                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                ("TOPPADDING", (0, 0), (-1, -1), 5),
+                                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                                ("LEFTPADDING", (0, 0), (-1, -1), 6),
+                                ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+                            ]
+                        )
+                    )
+                    story.append(kpi_tbl)
+                    story.append(Spacer(1, 5))
             elif btype == "table":
                 rows = blk["rows"]
                 col_count = max(len(r[1]) for r in rows)

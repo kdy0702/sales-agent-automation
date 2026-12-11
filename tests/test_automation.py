@@ -13,7 +13,13 @@ from src.analytics import analyze_sales
 from src.app import format_kst_timestamp, load_pipeline_status
 from src.ingestion import load_and_validate_sales, resolve_csv_path
 from src.pipeline import run_full_pipeline
-from src.report_generator import generate_executive_report, generate_pdf_report
+from src.report_generator import (
+    _ReportHTMLParser,
+    _register_reportlab_fonts,
+    _render_html_to_pdf_reportlab,
+    generate_executive_report,
+    generate_pdf_report,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 REAL_SALES_PATH = PROJECT_ROOT / "data" / "Sample - Superstore.csv"
@@ -195,3 +201,41 @@ def test_format_kst_timestamp_converts_utc_to_kst() -> None:
         == "2026-12-09 15:05:28 (KST)"
     )
     assert format_kst_timestamp(None) == "기록 없음"
+
+
+def test_korean_pdf_font_cid_fallback_packages_txt_and_kpi_cards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    packages_file = PROJECT_ROOT / "packages.txt"
+    assert packages_file.exists()
+    assert "fonts-nanum" in packages_file.read_text(encoding="utf-8")
+
+    summary_path = PROJECT_ROOT / "outputs" / "analysis_summary.json"
+    summary_data = json.loads(summary_path.read_text(encoding="utf-8"))
+    html_text = generate_executive_report(
+        summary=summary_data,
+        strategy_plan=PROJECT_ROOT / "outputs" / "strategy_plan.json",
+        output_path=None,
+    )
+
+    parser = _ReportHTMLParser()
+    parser.feed(html_text)
+    parser.close()
+    kpi_blocks = [b for b in parser.blocks if b["type"] == "kpi_summary"]
+    assert len(kpi_blocks) >= 1
+    assert len(kpi_blocks[0]["items"]) >= 4
+
+    # Simulate Linux container with zero TTF/TTC files on disk -> must use Korean CID fallback, NOT Helvetica
+    monkeypatch.setattr(Path, "exists", lambda self: False)
+    reg_font, bold_font = _register_reportlab_fonts()
+    assert reg_font == "HYSMyeongJo-Medium"
+    assert bold_font == "HYSMyeongJo-Medium"
+
+    cid_pdf = tmp_path / "cid_korean_report.pdf"
+    _render_html_to_pdf_reportlab(
+        html_text=html_text,
+        pdf_file=cid_pdf,
+        summary=summary_data,
+    )
+    assert cid_pdf.stat().st_size > 1024
+    assert cid_pdf.read_bytes()[:4] == b"%PDF"
