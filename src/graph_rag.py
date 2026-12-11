@@ -9,8 +9,20 @@ from typing import Any, Sequence
 import pandas as pd
 import plotly.graph_objects as go
 
-from src.localization import ko_category, ko_region, ko_sub_category
-from src.rag import extract_policy_discount_overrides
+from src.localization import (
+    get_entity_aliases,
+    ko_category,
+    ko_region,
+    ko_sub_category,
+    normalize_entity_to_english,
+)
+from src.rag import (
+    DEFAULT_KB_DIR,
+    PolicyChunk,
+    extract_policy_discount_overrides,
+    load_policy_chunks,
+    sanitize_doc_id,
+)
 
 
 def _load_dotenv_once() -> None:
@@ -249,7 +261,7 @@ def _sync_graph_to_neo4j(
     graph_payload: dict[str, Any],
     config: dict[str, str],
 ) -> tuple[bool, str]:
-    """Upsert Sales Knowledge Graph into Neo4j AuraDB via idempotent Cypher MERGE."""
+    """Upsert Sales Knowledge Graph and PolicyChunks into Neo4j AuraDB via idempotent Cypher MERGE."""
     try:
         from neo4j import GraphDatabase  # type: ignore
 
@@ -265,67 +277,151 @@ def _sync_graph_to_neo4j(
         driver.verify_connectivity()
         db_name = config.get("NEO4J_DATABASE") or "neo4j"
         with driver.session(database=db_name) as session:
+            # 0. Idempotent Unique Constraints for multi-document canonical isolation
+            for constraint_cypher in (
+                "CREATE CONSTRAINT sales_entity_canonical_unique IF NOT EXISTS FOR (n:SalesEntity) REQUIRE n.canonical_id IS UNIQUE",
+                "CREATE CONSTRAINT policy_chunk_key_unique IF NOT EXISTS FOR (p:PolicyChunk) REQUIRE p.chunk_key IS UNIQUE",
+            ):
+                try:
+                    session.run(constraint_cypher)
+                except Exception:
+                    pass
+
             # 1. Policy Governance & Culture Principles
             for rule in graph_payload["policy_governance"]["rules"]:
+                cat = rule["category"]
+                base_doc_id = sanitize_doc_id(rule["base_doc"].split("·")[0].strip())
                 session.run(
                     """
                     MERGE (c:Category {name: $category})
-                    SET c.name_ko = $category_ko
+                    SET c:SalesEntity,
+                        c.canonical_id = $cat_cid,
+                        c.name_ko = $category_ko,
+                        c.aliases = $cat_aliases
                     MERGE (bp:PolicyClause {id: $base_doc})
-                    SET bp.doc_name = $base_doc, bp.max_discount_pct = $base_cap_pct
+                    SET bp:SalesEntity,
+                        bp.canonical_id = $base_cid,
+                        bp.doc_name = $base_doc,
+                        bp.doc_id = $base_doc_id,
+                        bp.max_discount_pct = $base_cap_pct
                     MERGE (cp:CulturePrinciple {doc_name: $culture_doc})
                     MERGE (bp)-[:GOVERNS]->(c)
                     MERGE (bp)-[:ALIGNED_WITH]->(cp)
                     """,
+                    cat_cid=f"category:{cat}",
+                    cat_aliases=get_entity_aliases(cat),
+                    base_cid=f"policy:{base_doc_id}:{cat.lower().replace(' ', '_')}",
+                    base_doc_id=base_doc_id,
                     **rule,
                 )
 
             for ov in graph_payload["policy_governance"]["overrides"]:
+                src_doc_id = sanitize_doc_id(ov["source_doc"])
                 session.run(
                     """
                     MERGE (op:PolicyClause {id: $source_doc})
-                    SET op.doc_name = $source_doc, op.max_discount_pct = $override_cap_pct
+                    SET op:SalesEntity,
+                        op.canonical_id = $op_cid,
+                        op.doc_name = $source_doc,
+                        op.doc_id = $src_doc_id,
+                        op.source_document = $source_doc,
+                        op.max_discount_pct = $override_cap_pct
                     MERGE (bp:PolicyClause {id: $target_doc})
                     MERGE (c:Category {name: $category})
                     MERGE (op)-[:OVERRIDES {reason: $reason}]->(bp)
                     MERGE (op)-[:GOVERNS]->(c)
                     """,
+                    op_cid=f"policy:{src_doc_id}:{ov['category'].lower().replace(' ', '_')}",
+                    src_doc_id=src_doc_id,
                     **ov,
                 )
 
             # 2. Multi-hop Root Cause Paths: Region -> State -> SubCategory -> Category
             for path in graph_payload["root_cause_paths"]:
+                reg = path["region"]
+                sub = path["sub_category"]
+                cat = path["category"]
+                state = path["state"]
                 session.run(
                     """
                     MERGE (r:Region {name: $region})
-                    SET r.name_ko = $region_ko
+                    SET r:SalesEntity, r.canonical_id = $reg_cid,
+                        r.name_ko = $region_ko, r.aliases = $reg_aliases
                     MERGE (st:State {name: $state, region: $region})
+                    SET st:SalesEntity, st.canonical_id = $state_cid
                     MERGE (sc:SubCategory {name: $sub_category})
-                    SET sc.name_ko = $sub_category_ko, sc.category = $category
+                    SET sc:SalesEntity, sc.canonical_id = $sub_cid,
+                        sc.name_ko = $sub_category_ko, sc.category = $category,
+                        sc.aliases = $sub_aliases
                     MERGE (c:Category {name: $category})
+                    SET c:SalesEntity, c.canonical_id = $cat_cid,
+                        c.name_ko = $category_ko, c.aliases = $cat_aliases
                     MERGE (r)-[:HAS_STATE]->(st)
                     MERGE (st)-[l:LOSS_IN]->(sc)
                     SET l.sales = $sales, l.profit = $profit,
                         l.avg_discount_pct = $avg_discount_pct, l.order_count = $order_count
                     MERGE (sc)-[:IN_CATEGORY]->(c)
                     """,
+                    reg_cid=f"region:{reg}",
+                    reg_aliases=get_entity_aliases(reg),
+                    state_cid=f"state:{state}",
+                    sub_cid=f"sub:{sub}",
+                    sub_aliases=get_entity_aliases(sub),
+                    cat_cid=f"category:{cat}",
+                    cat_aliases=get_entity_aliases(cat),
                     **path,
                 )
 
             # 3. Verified Co-Purchase Bundles: SubCategory -[:CO_PURCHASED_WITH]-> SubCategory
             for b in graph_payload["bundle_recommendations"]:
+                l_sub = b["loss_sub_category"]
+                p_sub = b["partner_sub_category"]
                 session.run(
                     """
                     MERGE (a:SubCategory {name: $loss_sub_category})
-                    SET a.name_ko = $loss_sub_category_ko
+                    SET a:SalesEntity, a.canonical_id = $l_cid,
+                        a.name_ko = $loss_sub_category_ko, a.aliases = $l_aliases
                     MERGE (b:SubCategory {name: $partner_sub_category})
-                    SET b.name_ko = $partner_sub_category_ko
+                    SET b:SalesEntity, b.canonical_id = $p_cid,
+                        b.name_ko = $partner_sub_category_ko, b.aliases = $p_aliases
                     MERGE (a)-[rel:CO_PURCHASED_WITH]->(b)
                     SET rel.co_orders = $co_orders,
                         rel.partner_total_profit = $partner_total_profit,
                         rel.partner_avg_profit = $partner_avg_profit
                     """,
+                    l_cid=f"sub:{l_sub}",
+                    l_aliases=get_entity_aliases(l_sub),
+                    p_cid=f"sub:{p_sub}",
+                    p_aliases=get_entity_aliases(p_sub),
                     **b,
+                )
+
+            # 4. Namespaced PolicyChunks + [:MENTIONS] -> SalesEntity edges for Qdrant->Neo4j traversal
+            for idx, chunk in enumerate(graph_payload.get("policy_chunks") or []):
+                doc_name = chunk.get("doc_name", "")
+                doc_id = chunk.get("doc_id") or sanitize_doc_id(doc_name)
+                section_title = chunk.get("section_title", "개요")
+                page_number = chunk.get("page_number")
+                chunk_key = f"{doc_id}:{idx}:{section_title[:48]}"
+                entity_ids = list(chunk.get("entity_ids") or [])
+                session.run(
+                    """
+                    MERGE (pc:PolicyChunk {chunk_key: $chunk_key})
+                    SET pc.doc_id = $doc_id,
+                        pc.source_document = $doc_name,
+                        pc.section_title = $section_title,
+                        pc.page_number = $page_number
+                    WITH pc
+                    UNWIND $entity_ids AS eid
+                    MATCH (ent:SalesEntity {canonical_id: eid})
+                    MERGE (pc)-[:MENTIONS]->(ent)
+                    """,
+                    chunk_key=chunk_key,
+                    doc_id=doc_id,
+                    doc_name=doc_name,
+                    section_title=section_title,
+                    page_number=page_number,
+                    entity_ids=entity_ids,
                 )
 
             counts_rec = session.run(
@@ -343,11 +439,221 @@ def _sync_graph_to_neo4j(
             pass
 
 
+def delete_document_from_neo4j(
+    doc_id: str,
+    config: dict[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Delete only PolicyChunk/PolicyClause nodes scoped to a single doc_id namespace."""
+    cfg = config or get_neo4j_config()
+    if not (cfg.get("NEO4J_URI") and cfg.get("NEO4J_PASSWORD")):
+        return False, "Neo4j 설정이 없어 삭제를 건너뛰었습니다."
+
+    try:
+        from neo4j import GraphDatabase  # type: ignore
+
+        driver = GraphDatabase.driver(
+            cfg["NEO4J_URI"],
+            auth=(cfg["NEO4J_USERNAME"], cfg["NEO4J_PASSWORD"]),
+            connection_timeout=6.0,
+        )
+    except Exception as exc:
+        return False, f"Neo4j 드라이버 초기화 실패: {type(exc).__name__}"
+
+    try:
+        driver.verify_connectivity()
+        db_name = cfg.get("NEO4J_DATABASE") or "neo4j"
+        with driver.session(database=db_name) as session:
+            rec = session.run(
+                """
+                MATCH (n)
+                WHERE (n:PolicyChunk OR n:PolicyClause) AND n.doc_id = $doc_id
+                WITH collect(n) AS targets, count(n) AS cnt
+                FOREACH (t IN targets | DETACH DELETE t)
+                RETURN cnt
+                """,
+                doc_id=doc_id,
+            ).single()
+            deleted = int(rec["cnt"]) if rec else 0
+        return True, f"문서 네임스페이스 '{doc_id}' 노드 {deleted}건 정리 완료"
+    except Exception as exc:
+        return False, f"Neo4j 문서 삭제 실패: {type(exc).__name__}: {str(exc)[:120]}"
+    finally:
+        try:
+            driver.close()
+        except Exception:
+            pass
+
+
+def _strip_doc_namespace(entity_id: str) -> str:
+    """Convert optional '<doc_id>:region:Central' back to 'region:Central'."""
+    parts = entity_id.split(":", 2)
+    if len(parts) == 3 and parts[1] in ("region", "category", "sub", "state", "policy"):
+        return f"{parts[1]}:{parts[2]}"
+    return entity_id
+
+
+def _expand_in_memory_graph(
+    canonical_ids: Sequence[str],
+    graph_data: dict[str, Any] | None,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """Expand 1-hop knowledge graph facts in-memory for given canonical entity_ids."""
+    if not canonical_ids or not graph_data:
+        return []
+
+    id_set = {_strip_doc_namespace(str(cid)) for cid in canonical_ids}
+    facts: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+
+    def _push(src: str, rel: str, tgt: str, detail: str) -> None:
+        key = (src, rel, tgt)
+        if key in seen_keys or len(facts) >= limit:
+            return
+        seen_keys.add(key)
+        facts.append(
+            {
+                "source": src,
+                "relation": rel,
+                "target": tgt,
+                "detail": detail,
+            }
+        )
+
+    # Expand category -> sub_categories in root paths so category queries find child items
+    expanded_subs: set[str] = set()
+    for p in graph_data.get("root_cause_paths", []):
+        cat_cid = f"category:{p['category']}"
+        reg_cid = f"region:{p['region']}"
+        sub_cid = f"sub:{p['sub_category']}"
+        if cat_cid in id_set or reg_cid in id_set or sub_cid in id_set:
+            if cat_cid in id_set:
+                expanded_subs.add(sub_cid)
+            _push(
+                f"{p['region_ko']} ({p['state']})",
+                "LOSS_IN",
+                p["sub_category_ko"],
+                f"매출 ${p['sales']:,.2f} · 손실 -${abs(p['profit']):,.2f} · 평균 할인 {p['avg_discount_pct']}%",
+            )
+
+    all_target_ids = id_set | expanded_subs
+
+    # Policy governance & overrides
+    for rule in graph_data.get("policy_governance", {}).get("rules", []):
+        cat_cid = f"category:{rule['category']}"
+        if cat_cid in all_target_ids or any(cid.startswith("sub:") for cid in all_target_ids):
+            rel = "OVERRIDES" if rule["overridden"] else "GOVERNS"
+            _push(
+                rule["effective_doc"],
+                rel,
+                rule["category_ko"],
+                f"유효 할인 상한 {rule['effective_cap_pct']:.1f}% (조직문화: {rule['culture_doc']})",
+            )
+
+    # Co-purchase bundles
+    for b in graph_data.get("bundle_recommendations", []):
+        l_cid = f"sub:{b['loss_sub_category']}"
+        p_cid = f"sub:{b['partner_sub_category']}"
+        if l_cid in all_target_ids or p_cid in all_target_ids:
+            _push(
+                b["loss_sub_category_ko"],
+                "CO_PURCHASED_WITH",
+                f"{b['partner_sub_category_ko']} (번들)",
+                f"동반 주문 {b['co_orders']}건 · 파트너 누적 흑자 +${b['partner_total_profit']:,.2f}",
+            )
+
+    # Graph node/edge fallback for arbitrary entity IDs
+    node_lookup = {n["id"]: n for n in graph_data.get("nodes", [])}
+    for edge in graph_data.get("edges", []):
+        if edge["source"] in all_target_ids or edge["target"] in all_target_ids:
+            s_lbl = node_lookup.get(edge["source"], {}).get("label", edge["source"])
+            t_lbl = node_lookup.get(edge["target"], {}).get("label", edge["target"])
+            _push(s_lbl, edge["relation"], t_lbl, edge.get("label", ""))
+
+    return facts
+
+
+def expand_entities_in_graph(
+    entity_ids: Sequence[str],
+    graph_data: dict[str, Any] | None = None,
+    use_neo4j: bool = True,
+    limit: int = 20,
+) -> tuple[list[dict[str, Any]], str]:
+    """Expand Qdrant-matched entity_ids 1-hop in Neo4j AuraDB (with in-memory fallback)."""
+    normalized_ids = list(
+        dict.fromkeys(_strip_doc_namespace(str(cid)) for cid in entity_ids if cid)
+    )
+    if not normalized_ids:
+        return [], "in_memory_graph"
+
+    if use_neo4j and is_neo4j_configured():
+        cfg = get_neo4j_config()
+        driver = None
+        try:
+            from neo4j import GraphDatabase  # type: ignore
+
+            driver = GraphDatabase.driver(
+                cfg["NEO4J_URI"],
+                auth=(cfg["NEO4J_USERNAME"], cfg["NEO4J_PASSWORD"]),
+                connection_timeout=5.0,
+            )
+            driver.verify_connectivity()
+            db_name = cfg.get("NEO4J_DATABASE") or "neo4j"
+            with driver.session(database=db_name) as session:
+                records = session.run(
+                    """
+                    MATCH (a:SalesEntity)-[r]-(b)
+                    WHERE a.canonical_id IN $ids
+                    RETURN coalesce(a.name_ko, a.name, a.doc_name, a.canonical_id) AS source_label,
+                           type(r) AS relation,
+                           coalesce(b.name_ko, b.name, b.doc_name, b.section_title, b.canonical_id, '') AS target_label,
+                           properties(r) AS rel_props
+                    LIMIT $limit
+                    """,
+                    ids=normalized_ids,
+                    limit=limit,
+                )
+                neo4j_facts: list[dict[str, Any]] = []
+                for rec in records:
+                    props = dict(rec["rel_props"] or {})
+                    detail_parts = []
+                    if "profit" in props:
+                        detail_parts.append(f"손익 ${float(props['profit']):,.2f}")
+                    if "avg_discount_pct" in props:
+                        detail_parts.append(f"할인율 {props['avg_discount_pct']}%")
+                    if "co_orders" in props:
+                        detail_parts.append(f"동반주문 {props['co_orders']}건")
+                    if "partner_total_profit" in props:
+                        detail_parts.append(f"파트너이익 +${float(props['partner_total_profit']):,.2f}")
+                    if "reason" in props:
+                        detail_parts.append(str(props["reason"]))
+                    neo4j_facts.append(
+                        {
+                            "source": str(rec["source_label"]),
+                            "relation": str(rec["relation"]),
+                            "target": str(rec["target_label"]),
+                            "detail": " · ".join(detail_parts) or "Neo4j AuraDB 관계",
+                        }
+                    )
+                if neo4j_facts:
+                    return neo4j_facts, "neo4j_live"
+        except Exception:
+            pass
+        finally:
+            if driver is not None:
+                try:
+                    driver.close()
+                except Exception:
+                    pass
+
+    return _expand_in_memory_graph(normalized_ids, graph_data=graph_data, limit=limit), "in_memory_graph"
+
+
 def build_sales_knowledge_graph(
     sales_df: pd.DataFrame,
     summary: dict[str, Any],
     extra_policy_docs: Sequence[tuple[str, str]] | None = None,
     sync_neo4j: bool = False,
+    policy_chunks: Sequence[PolicyChunk] | None = None,
 ) -> dict[str, Any]:
     """Build Sales Knowledge Graph (multi-hop loss paths, co-purchase bundles, policy overrides)."""
     under = summary.get("underperforming_segments", {})
@@ -459,6 +765,15 @@ def build_sales_knowledge_graph(
             seen_edges.add(key)
             unique_edges.append(e)
 
+    serialized_chunks: list[dict[str, Any]] = []
+    if sync_neo4j:
+        chunks_src = (
+            list(policy_chunks)
+            if policy_chunks is not None
+            else load_policy_chunks(kb_dir=DEFAULT_KB_DIR, extra_docs=extra_policy_docs)
+        )
+        serialized_chunks = [c.model_dump() for c in chunks_src]
+
     payload: dict[str, Any] = {
         "graph_mode": "in_memory_knowledge_graph",
         "neo4j_configured": is_neo4j_configured(),
@@ -473,7 +788,8 @@ def build_sales_knowledge_graph(
     }
 
     if sync_neo4j and payload["neo4j_configured"]:
-        ok, note = _sync_graph_to_neo4j(payload, get_neo4j_config())
+        sync_payload = {**payload, "policy_chunks": serialized_chunks}
+        ok, note = _sync_graph_to_neo4j(sync_payload, get_neo4j_config())
         payload["neo4j_note"] = note
         if ok:
             payload["graph_mode"] = "neo4j_live"

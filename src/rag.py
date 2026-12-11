@@ -1,7 +1,9 @@
-"""M3-RAG: 2-stage NVIDIA NIM (Embed + Rerank) policy retrieval with TF-IDF fallback."""
+"""M3-RAG: 2-stage NVIDIA NIM (Embed + Rerank) & PDF/Markdown policy retrieval with TF-IDF fallback."""
 
 from __future__ import annotations
 
+import hashlib
+import io
 import math
 import os
 import re
@@ -11,7 +13,9 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import requests
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from src.localization import extract_canonical_entity_ids, resolve_entity_alias
 
 NVIDIA_NIM_BASE_URL: str = "https://integrate.api.nvidia.com/v1"
 NVIDIA_EMBED_MODEL: str = "nvidia/nemotron-3.5-embed-1b"
@@ -53,6 +57,124 @@ class PolicyChunk(BaseModel):
     text: str
     score: float = 0.0
     retrieval_mode: str = "keyword_tfidf"
+    doc_id: str = ""
+    page_number: int | None = None
+    entity_ids: list[str] = Field(default_factory=list)
+
+
+def sanitize_doc_id(doc_name: str) -> str:
+    """Create a deterministic, namespace-safe doc_id slug from a document filename."""
+    stem = Path(doc_name).stem.lower()
+    slug = re.sub(r"[^a-z0-9가-힣]+", "_", stem).strip("_")
+    if not slug:
+        slug = hashlib.md5(doc_name.encode("utf-8")).hexdigest()[:10]
+    return slug
+
+
+def extract_text_from_pdf_bytes(
+    raw_bytes: bytes,
+    file_name: str = "document.pdf",
+) -> tuple[str, int]:
+    """Extract page-tagged markdown text from PDF bytes using pdfplumber."""
+    if not raw_bytes:
+        raise ValueError(f"PDF 파일 '{file_name}'이 비어 있습니다.")
+
+    try:
+        import pdfplumber
+    except ImportError as exc:  # pragma: no cover
+        raise ValueError(
+            "pdfplumber 라이브러리가 설치되어 있지 않아 PDF를 읽을 수 없습니다."
+        ) from exc
+
+    page_sections: list[str] = []
+    total_pages = 0
+    try:
+        with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
+            total_pages = len(pdf.pages)
+            for page_num, page in enumerate(pdf.pages, start=1):
+                page_text = (page.extract_text() or "").strip()
+                table_lines: list[str] = []
+                try:
+                    tables = page.extract_tables() or []
+                    for tbl in tables:
+                        for row in tbl:
+                            cells = [str(c).strip() for c in row if c is not None and str(c).strip()]
+                            if cells:
+                                row_line = " | ".join(cells)
+                                if row_line not in page_text:
+                                    table_lines.append(row_line)
+                except Exception:
+                    pass
+
+                combined = page_text
+                if table_lines:
+                    table_block = "\n".join(table_lines)
+                    combined = f"{combined}\n{table_block}".strip() if combined else table_block
+
+                if combined:
+                    page_sections.append(f"## p.{page_num}\n[p.{page_num}] {combined}")
+    except Exception as exc:
+        raise ValueError(
+            f"PDF 파일({file_name})을 파싱할 수 없습니다: {type(exc).__name__}"
+        ) from exc
+
+    if not page_sections:
+        raise ValueError(
+            f"PDF 파일({file_name})에서 추출 가능한 텍스트를 찾지 못했습니다 "
+            "(스캔된 이미지 PDF인 경우 텍스트 기반 PDF로 변환해 주세요)."
+        )
+
+    return "\n\n".join(page_sections), total_pages
+
+
+def decode_policy_document(file_name: str, raw_bytes: bytes) -> tuple[str, str | None]:
+    """Decode uploaded .md/.txt or extract .pdf policy bytes safely without crashing."""
+    if not raw_bytes:
+        return "", f"업로드된 정책 파일 '{file_name}'이 비어 있습니다."
+
+    if file_name.lower().endswith(".pdf"):
+        try:
+            extracted_md, _ = extract_text_from_pdf_bytes(raw_bytes, file_name=file_name)
+            return extracted_md, None
+        except ValueError as exc:
+            return "", str(exc)
+
+    for enc in ("utf-8", "utf-8-sig", "cp949", "latin1"):
+        try:
+            return raw_bytes.decode(enc), None
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("utf-8", errors="replace"), None
+
+
+def _split_long_text(text: str, max_chars: int = 900, overlap: int = 120) -> list[str]:
+    """Pure-Python recursive text splitter preserving paragraph/line boundaries."""
+    cleaned = text.strip()
+    if len(cleaned) <= max_chars:
+        return [cleaned] if cleaned else []
+
+    separators = ("\n\n", "\n", ". ", " ")
+    chunks: list[str] = []
+    start = 0
+    length = len(cleaned)
+    while start < length:
+        end = min(length, start + max_chars)
+        if end < length:
+            split_pos = -1
+            for sep in separators:
+                candidate = cleaned.rfind(sep, start + max_chars // 2, end)
+                if candidate != -1:
+                    split_pos = candidate + len(sep)
+                    break
+            if split_pos > start:
+                end = split_pos
+        part = cleaned[start:end].strip()
+        if part:
+            chunks.append(part)
+        if end >= length:
+            break
+        start = max(start + 1, end - overlap)
+    return chunks
 
 
 def _get_nvidia_api_key() -> str:
@@ -71,21 +193,43 @@ def _get_nvidia_api_key() -> str:
 
 
 def _split_markdown_into_chunks(doc_name: str, content: str) -> list[PolicyChunk]:
-    """Split a policy markdown/text document by ## / ### headings."""
+    """Split a policy markdown/text/PDF-extracted document into page & entity-tagged PolicyChunks."""
+    doc_id = sanitize_doc_id(doc_name)
     chunks: list[PolicyChunk] = []
     current_title = "개요"
     buf: list[str] = []
 
-    def _flush() -> None:
-        body = "\n".join(buf).strip()
-        if body:
+    def _detect_page_num(title: str, body: str) -> int | None:
+        m_title = re.search(r"\bp\.(\d+)\b", title, flags=re.IGNORECASE)
+        if m_title:
+            return int(m_title.group(1))
+        m_body = re.search(r"\[p\.(\d+)\]", body, flags=re.IGNORECASE)
+        if m_body:
+            return int(m_body.group(1))
+        return None
+
+    def _emit_section(title: str, body: str) -> None:
+        page_num = _detect_page_num(title, body)
+        parts = _split_long_text(body, max_chars=900, overlap=120)
+        for idx, part in enumerate(parts, start=1):
+            sec_title = title if len(parts) == 1 else f"{title} (파트 {idx})"
+            full_text = part if part.startswith(title) else f"{title}\n{part}"
+            entity_ids = extract_canonical_entity_ids(full_text)
             chunks.append(
                 PolicyChunk(
                     doc_name=doc_name,
-                    section_title=current_title,
-                    text=f"{current_title}\n{body}",
+                    section_title=sec_title,
+                    text=full_text,
+                    doc_id=doc_id,
+                    page_number=page_num,
+                    entity_ids=entity_ids,
                 )
             )
+
+    def _flush() -> None:
+        body = "\n".join(buf).strip()
+        if body:
+            _emit_section(current_title, body)
 
     for raw_line in content.splitlines():
         line = raw_line.strip()
@@ -94,7 +238,6 @@ def _split_markdown_into_chunks(doc_name: str, content: str) -> list[PolicyChunk
             current_title = line.lstrip("#").strip()
             buf = []
         elif line.startswith("# "):
-            # Top-level document title: skip creating empty chunk if nothing buffered
             if buf:
                 _flush()
                 buf = []
@@ -103,13 +246,7 @@ def _split_markdown_into_chunks(doc_name: str, content: str) -> list[PolicyChunk
     _flush()
 
     if not chunks and content.strip():
-        chunks.append(
-            PolicyChunk(
-                doc_name=doc_name,
-                section_title="전체 규정",
-                text=content.strip(),
-            )
-        )
+        _emit_section("전체 규정", content.strip())
     return chunks
 
 
@@ -117,17 +254,24 @@ def load_policy_chunks(
     kb_dir: str | Path = DEFAULT_KB_DIR,
     extra_docs: Sequence[tuple[str, str]] | None = None,
 ) -> list[PolicyChunk]:
-    """Load policy sections from knowledge_base/*.md|.txt and any uploaded docs."""
+    """Load policy sections from knowledge_base/*.md|.txt|.pdf and any uploaded docs."""
     chunks: list[PolicyChunk] = []
     base = Path(kb_dir)
     if base.exists() and base.is_dir():
         for file_path in sorted(base.iterdir(), key=lambda p: p.name.lower()):
-            if file_path.is_file() and file_path.suffix.lower() in (".md", ".txt"):
+            if not file_path.is_file():
+                continue
+            ext = file_path.suffix.lower()
+            if ext in (".md", ".txt"):
                 try:
                     content = file_path.read_text(encoding="utf-8")
                 except UnicodeDecodeError:
                     content = file_path.read_text(encoding="cp949", errors="replace")
                 chunks.extend(_split_markdown_into_chunks(file_path.name, content))
+            elif ext == ".pdf":
+                content, err = decode_policy_document(file_path.name, file_path.read_bytes())
+                if not err and content.strip():
+                    chunks.extend(_split_markdown_into_chunks(file_path.name, content))
 
     if extra_docs:
         for doc_name, content in extra_docs:
@@ -197,6 +341,7 @@ def _retrieve_tfidf_fallback(
     q_vec = _tfidf_vec(q_tokens)
     q_norm = math.sqrt(sum(v * v for v in q_vec.values())) or 1.0
     extra_names = extra_doc_names or set()
+    q_entities = set(extract_canonical_entity_ids(query))
 
     scored: list[PolicyChunk] = []
     for chunk, d_tokens in zip(chunks, doc_tokens_list):
@@ -204,15 +349,14 @@ def _retrieve_tfidf_fallback(
         d_norm = math.sqrt(sum(v * v for v in d_vec.values())) or 1.0
         dot = sum(q_vec[t] * d_vec.get(t, 0.0) for t in q_vec)
         sim = dot / (q_norm * d_norm)
-        # Small boost for exact section title keyword hits
         title_lower = chunk.section_title.lower()
         title_bonus = sum(0.05 for t in set(q_tokens) if len(t) >= 2 and t in title_lower)
-        # Prioritize newly uploaded policy docs when relevant
+        entity_overlap = len(q_entities & set(chunk.entity_ids)) * 0.06
         extra_bonus = 0.12 if (chunk.doc_name in extra_names and sim > 0.0) else 0.0
         scored.append(
             chunk.model_copy(
                 update={
-                    "score": round(sim + title_bonus + extra_bonus, 4),
+                    "score": round(sim + title_bonus + entity_overlap + extra_bonus, 4),
                     "retrieval_mode": "keyword_tfidf",
                 }
             )
@@ -366,7 +510,9 @@ def retrieve_relevant_policies(
 
 
 def format_policy_citation(chunk: PolicyChunk) -> str:
-    """Format a PolicyChunk into '[파일명 · 조항]' citation string."""
+    """Format a PolicyChunk into '[파일명 · 조항 (p.N)]' citation string."""
+    if chunk.page_number is not None and f"p.{chunk.page_number}" not in chunk.section_title:
+        return f"{chunk.doc_name} · {chunk.section_title} (p.{chunk.page_number})"
     return f"{chunk.doc_name} · {chunk.section_title}"
 
 
@@ -387,12 +533,12 @@ def extract_numbers_from_chunks(chunks: Sequence[PolicyChunk]) -> set[float]:
 def extract_policy_discount_overrides(
     extra_docs: Sequence[tuple[str, str]] | None,
 ) -> dict[str, tuple[float, str]]:
-    """Detect explicit category discount cap rules in uploaded policy markdown docs."""
+    """Detect explicit category discount cap rules in uploaded policy md/txt/pdf docs."""
     if not extra_docs:
         return {}
     category_keywords = {
         "Furniture": ("가구", "furniture", "테이블", "책장"),
-        "Office Supplies": ("사무용품", "office supplies", "소모품"),
+        "Office Supplies": ("사무용품", "office supplies", "소모품", "오피스용품"),
         "Technology": ("it 기기", "it기기", "technology", "사무기기"),
     }
     overrides: dict[str, tuple[float, str]] = {}
@@ -409,11 +555,22 @@ def extract_policy_discount_overrides(
             cap_val = min(float(p) for p in pct_matches)
             if not (0.0 <= cap_val <= 50.0):
                 continue
+
+            matched_cats: set[str] = set()
             for cat, kws in category_keywords.items():
                 if any(kw in line_lower for kw in kws):
-                    prev = overrides.get(cat)
-                    if prev is None or cap_val < prev[0]:
-                        overrides[cat] = (cap_val, doc_name)
+                    matched_cats.add(cat)
+            # Also apply rapidfuzz alias detection on tokens in this rule line
+            if not matched_cats:
+                for tok in re.findall(r"[가-힣a-zA-Z0-9]+", raw_line):
+                    eng, score, method = resolve_entity_alias(tok, threshold=85.0)
+                    if eng in category_keywords and method != "unmatched" and score >= 85.0:
+                        matched_cats.add(eng)
+
+            for cat in matched_cats:
+                prev = overrides.get(cat)
+                if prev is None or cap_val < prev[0]:
+                    overrides[cat] = (cap_val, doc_name)
     return overrides
 
 

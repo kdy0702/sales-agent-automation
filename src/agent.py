@@ -29,6 +29,7 @@ from src.rag import (
     retrieve_policies_batch,
     retrieve_relevant_policies,
 )
+from src.vector_store import get_active_vector_store_mode, hybrid_search_policy_and_graph
 
 IssueType = Literal["Target Miss", "Margin Erosion", "MoM Drop"]
 ExecutionMode = Literal[
@@ -151,6 +152,7 @@ class StrategyPlan(BaseModel):
     model_name: Optional[str] = None
     fallback_reason: Optional[str] = None
     rag_mode: str = "keyword_tfidf"
+    vector_store_mode: str = "in_memory_fallback"
     prompt_version: str = "v3"
     source_summary_path: str
     overall_grounding_verified: bool
@@ -1163,12 +1165,14 @@ def generate_strategy_plan(
     extra_policy_docs: Sequence[tuple[str, str]] | None = None,
     kb_dir: str | Path = DEFAULT_KB_DIR,
     graph_context: str = "",
+    graph_data: dict[str, Any] | None = None,
 ) -> StrategyPlan:
-    """Generate and grounding-verify M3 sales strategy plan (Pre-LLM RAG + NVIDIA NIM / offline)."""
+    """Generate and grounding-verify M3 sales strategy plan (Pre-LLM Hybrid GraphRAG + NVIDIA NIM)."""
     summary_dict, source_label = _load_summary_dict(summary)
     plan: StrategyPlan | None = None
     fallback_reasons: list[str] = []
     policy_allowed_numbers: set[float] = set()
+    active_vector_mode = get_active_vector_store_mode()
 
     if not offline:
         nvidia_key = get_api_key("NVIDIA_API_KEY")
@@ -1201,6 +1205,25 @@ def generate_strategy_plan(
                 for c in seg_chunks[:2]:
                     context_lines.append(f"- [{format_policy_citation(c)}] {c.text}")
                     combined_context_chunks.append(c)
+
+        if graph_data is not None:
+            try:
+                hybrid_res = hybrid_search_policy_and_graph(
+                    query=" ".join(queries[:2]),
+                    kb_dir=kb_dir,
+                    extra_docs=extra_policy_docs,
+                    graph_data=graph_data,
+                    top_k=3,
+                    offline=False,
+                    use_neo4j=True,
+                )
+                active_vector_mode = str(hybrid_res.get("vector_mode") or active_vector_mode)
+                if hybrid_res.get("formatted_context"):
+                    context_lines.append("\n[Qdrant entity_ids → 지식 그래프 하이브리드 연결 근거]")
+                    context_lines.append(str(hybrid_res["formatted_context"]))
+                combined_context_chunks.extend(hybrid_res.get("chunks") or [])
+            except Exception:
+                pass
 
         if extra_policy_docs:
             existing_keys = {(c.doc_name, c.section_title) for c in combined_context_chunks}
@@ -1293,7 +1316,7 @@ def generate_strategy_plan(
         kb_dir=kb_dir,
         extra_policy_docs=extra_policy_docs,
         offline=offline,
-    )
+    ).model_copy(update={"vector_store_mode": active_vector_mode})
 
     if output_path is not None:
         out_file = Path(output_path)

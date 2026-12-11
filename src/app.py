@@ -60,8 +60,9 @@ from src.localization import (
     ko_sub_category,
     localize_segment_text,
 )
-from src.rag import DEFAULT_KB_DIR
+from src.rag import DEFAULT_KB_DIR, decode_policy_document, format_policy_citation
 from src.report_generator import generate_executive_report, generate_pdf_report
+from src.vector_store import get_active_vector_store_mode, hybrid_search_policy_and_graph
 
 DEFAULT_SALES_PATH = resolve_csv_path(PROJECT_ROOT / "data" / "Sample - Superstore.csv")
 DEFAULT_TARGETS_PATH = resolve_csv_path(PROJECT_ROOT / "data" / "monthly_targets.csv")
@@ -1328,12 +1329,12 @@ def main() -> None:
             f"거래 항목 <strong>{len(filtered_sales):,}건</strong></div>",
             unsafe_allow_html=True,
         )
-        with st.expander("사내 정책 · 조직문화 문서 (.md / .txt)", expanded=False):
+        with st.expander("사내 정책 · 조직문화 문서 (.md / .txt / .pdf)", expanded=False):
             builtin_kb_files = (
                 sorted(
                     p.name
                     for p in DEFAULT_KB_DIR.iterdir()
-                    if p.is_file() and p.suffix.lower() in (".md", ".txt")
+                    if p.is_file() and p.suffix.lower() in (".md", ".txt", ".pdf")
                 )
                 if DEFAULT_KB_DIR.exists()
                 else []
@@ -1341,16 +1342,20 @@ def main() -> None:
             if builtin_kb_files:
                 st.caption("기본 반영 사내 문서: " + ", ".join(builtin_kb_files))
             uploaded_policies = st.file_uploader(
-                "추가 정책/조직문화 문서 업로드 (예: q4_profit_guideline.md)",
-                type=["md", "txt"],
+                "추가 정책/조직문화 문서 업로드 (예: q4_profit_guideline.md / .pdf)",
+                type=["md", "txt", "pdf"],
                 accept_multiple_files=True,
                 key="sidebar_policy_uploader",
             )
             if uploaded_policies is not None:
-                st.session_state["extra_policy_docs"] = [
-                    (f.name, _decode_policy_bytes(f.getvalue()))
-                    for f in uploaded_policies
-                ]
+                decoded_docs: list[tuple[str, str]] = []
+                for f in uploaded_policies:
+                    doc_text, doc_err = decode_policy_document(f.name, f.getvalue())
+                    if doc_err:
+                        st.warning(doc_err)
+                    elif doc_text.strip():
+                        decoded_docs.append((f.name, doc_text))
+                st.session_state["extra_policy_docs"] = decoded_docs
             extra_policy_docs: list[tuple[str, str]] = st.session_state.get(
                 "extra_policy_docs", []
             )
@@ -1443,6 +1448,7 @@ def main() -> None:
                 offline=force_offline,
                 extra_policy_docs=extra_policy_docs,
                 graph_context=graph_context_str,
+                graph_data=graph_data,
             )
         elapsed_sec = round(time.perf_counter() - t0, 2)
         st.session_state["last_analysis_status"] = {
@@ -2191,9 +2197,22 @@ def main() -> None:
             "nvidia_embed_rerank": "2단계 NVIDIA RAG (임베딩 + 리랭킹)",
             "nvidia_embed": "NVIDIA 임베딩 정책 검색",
             "keyword_tfidf": "사내 정책 키워드/TF-IDF 검색",
+            "qdrant_nvidia_rerank": "Qdrant + 2단계 NVIDIA Hybrid GraphRAG",
+            "qdrant_nvidia_embed": "Qdrant + NVIDIA 임베딩 검색",
+            "qdrant_local_vector": "Qdrant 벡터 + 지식 그래프 검색",
         }
         rag_label = rag_label_map.get(strategy_plan.rag_mode, strategy_plan.rag_mode)
-        rag_pill = f"<span class='pill pill-live'>📚 {html.escape(rag_label)}</span>"
+        vec_mode = getattr(strategy_plan, "vector_store_mode", None) or get_active_vector_store_mode()
+        vec_badge = (
+            "<span class='pill pill-ok'>🟣 Qdrant Cloud</span>"
+            if vec_mode == "qdrant_cloud"
+            else (
+                "<span class='pill pill-live'>🟣 Qdrant 벡터 연동</span>"
+                if vec_mode == "qdrant_memory"
+                else ""
+            )
+        )
+        rag_pill = f"<span class='pill pill-live'>📚 {html.escape(rag_label)}</span>{vec_badge}"
         model_info = (
             f" · <strong>모델:</strong> <code>{html.escape(strategy_plan.model_name)}</code>"
             if strategy_plan.model_name
@@ -2338,9 +2357,19 @@ def main() -> None:
             if is_neo4j_live
             else "<span class='pill pill-demo'>🧠 인메모리 지식 그래프 (Neo4j 폴백 모드)</span>"
         )
+        vec_mode_tab5 = get_active_vector_store_mode()
+        qdrant_badge = (
+            "<span class='pill pill-live'>🟣 Qdrant Cloud</span>"
+            if vec_mode_tab5 == "qdrant_cloud"
+            else (
+                "<span class='pill pill-live'>🟣 Qdrant In-Memory (Hybrid)</span>"
+                if vec_mode_tab5 == "qdrant_memory"
+                else "<span class='pill pill-demo'>⚙️ 로컬 벡터 폴백</span>"
+            )
+        )
         st.markdown(
             f"<div class='status-strip'>"
-            f"{graph_badge}"
+            f"{graph_badge}{qdrant_badge}"
             f"<span class='pill pill-ok'>노드 {graph_data.get('node_count', 0)}개 · 관계 {graph_data.get('edge_count', 0)}개</span> "
             f"다중 홉 적자 원인(권역→주→품목) · 정책 우선순위(OVERRIDES) · 실측 공동구매 번들(CO_PURCHASED_WITH)을 분석합니다."
             "</div>",
@@ -2423,6 +2452,86 @@ def main() -> None:
                 ]
             )
             st.dataframe(rc_df, use_container_width=True, hide_index=True)
+
+        st.markdown("---")
+        st.subheader("🔍 하이브리드 GraphRAG 탐색기 (Qdrant → entity_ids → Neo4j)")
+        st.caption(
+            "질문을 입력하면 rapidfuzz로 한/영 엔티티를 정규화하고, Qdrant에서 사내 규정(.md/.pdf)을 검색한 뒤 "
+            "payload의 entity_ids로 Neo4j/지식 그래프의 1-Hop 관계(적자 경로·할인 상한·번들)를 즉시 확장합니다."
+        )
+        hq_col1, hq_col2 = st.columns([4.2, 1.0], vertical_alignment="bottom")
+        hybrid_query = hq_col1.text_input(
+            "검색 질의 (한글/영문/약어 모두 지원)",
+            value="중부 테이블류 할인 상한 및 가구 번들 전략",
+            key="tab5_hybrid_query",
+        )
+        run_hybrid_btn = hq_col2.button(
+            "하이브리드 검색", type="primary", use_container_width=True, key="tab5_hybrid_btn"
+        )
+        if hybrid_query.strip() and (
+            run_hybrid_btn or "tab5_last_hybrid_res" not in st.session_state
+        ):
+            st.session_state["tab5_last_hybrid_res"] = hybrid_search_policy_and_graph(
+                query=hybrid_query.strip(),
+                kb_dir=DEFAULT_KB_DIR,
+                extra_docs=extra_policy_docs,
+                graph_data=graph_data,
+                top_k=3,
+                offline=force_offline,
+                use_neo4j=True,
+            )
+
+        hybrid_res = st.session_state.get("tab5_last_hybrid_res")
+        if hybrid_res:
+            entity_tags = hybrid_res.get("matched_entity_ids") or []
+            if entity_tags:
+                badges_str = "".join(
+                    f"<span class='pill pill-live'>{html.escape(eid)}</span>"
+                    for eid in entity_tags
+                )
+                st.markdown(
+                    f"<div style='margin:6px 0 10px 0;'><strong>rapidfuzz 정규화 엔티티:</strong> {badges_str} "
+                    f"<span class='pill pill-ok'>벡터: {html.escape(str(hybrid_res.get('vector_mode')))}</span>"
+                    f"<span class='pill pill-ok'>그래프: {html.escape(str(hybrid_res.get('graph_expansion_mode')))}</span></div>",
+                    unsafe_allow_html=True,
+                )
+
+            hr_c1, hr_c2 = st.columns(2)
+            with hr_c1:
+                st.caption("1) Qdrant 유사 정책 청크 Top 3")
+                for ch in hybrid_res.get("chunks") or []:
+                    cite = format_policy_citation(ch)
+                    e_str = ", ".join(ch.entity_ids) if ch.entity_ids else "공통 지침"
+                    st.markdown(
+                        f"<div class='strategy-card' style='padding:12px 14px;margin-bottom:8px;'>"
+                        f"<div style='font-weight:700;color:#0F2744;margin-bottom:4px;'>📄 {html.escape(cite)} "
+                        f"<span style='font-weight:500;color:#64748B;font-size:0.78rem;'>(score {ch.score})</span></div>"
+                        f"<div style='font-size:0.83rem;color:#334155;margin-bottom:6px;'>{html.escape(ch.text[:220])}...</div>"
+                        f"<div style='font-size:0.76rem;color:#1D4ED8;'><strong>entity_ids:</strong> {html.escape(e_str)}</div>"
+                        "</div>",
+                        unsafe_allow_html=True,
+                    )
+            with hr_c2:
+                st.caption("2) entity_ids 기반 Neo4j/지식 그래프 1-Hop 확장 결과")
+                g_facts = hybrid_res.get("graph_facts") or []
+                if g_facts:
+                    st.dataframe(
+                        pd.DataFrame(
+                            [
+                                {
+                                    "출발 노드": f["source"],
+                                    "관계": f["relation"],
+                                    "연결 노드": f["target"],
+                                    "근거 상세": f["detail"],
+                                }
+                                for f in g_facts
+                            ]
+                        ),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("연결된 엔티티 관계가 없습니다.")
 
 
 if __name__ == "__main__":

@@ -48,7 +48,8 @@
 |---|---|---|---|
 | **M1 (Ingestion & Validation)** | `src/ingestion.py` | CSV 인코딩 폴백, 스키마·이상치 정제, 다중/누적 병합 및 중복 제거, 동적 목표 생성 | KPI 집계, 저성과 판정, LLM 호출 |
 | **M2 (Analytics Core)** | `src/analytics.py` | 집계, 3중 저성과 탐지, 마감월 뷰, 가중 할인율, 적자 드릴다운, What-If 시뮬레이션 | LLM 호출, 자연어 전략 창작 |
-| **M3-RAG (Policy Retrieval)** | `src/rag.py` | KB 청킹, NVIDIA 2단계 임베딩·리랭킹, 병렬 배치 검색, 정책 상한 추출, TF-IDF 폴백 | 원시 CSV 집계 변경 |
+| **M3-RAG (Policy Retrieval)** | `src/rag.py`, `src/localization.py` | PDF(`pdfplumber`)·MD/TXT 청킹(`[p.N]`), `rapidfuzz` 한/영 엔티티 정합, NVIDIA 2단계 임베딩·리랭킹, TF-IDF 폴백 | 원시 CSV 집계 변경 |
+| **M3-Vector (Qdrant Hybrid)** | `src/vector_store.py` | Qdrant Cloud / `:memory:` 벡터 저장, `entity_ids` + `doc_id` payload 저장, 1-Hop GraphRAG 결합 | LLM 기반 CSV 수치 추론 |
 | **M3-Graph (Knowledge Graph)** | `src/graph_rag.py` | `OVERRIDES` 규정 충돌 해소, `Region→State→SubCategory` 적자 경로, `CO_PURCHASED_WITH` 실측 번들 추출, Neo4j AuraDB `MERGE` 동기화 | 임의 번들 추측, DB 접속 실패 시 크래시 |
 | **M3 (Strategy Agent)** | `src/agent.py` | Pre-LLM RAG/Graph 바인딩, 듀얼 모드 전략 생성, Pydantic v2 검증, 한/영 `verify_grounding` | JSON 외 수치 추정·계산 변경 |
 | **M4 (Report & Dashboard)** | `src/report_generator.py`, `src/app.py` | HTML/PDF(SVG·벡터 차트), 세션 격리 5-Tab UI, 실시간 분석 상태 표시 | 공유 `outputs/` 웹 덮어쓰기, 임의 지표 재계산 |
@@ -157,6 +158,11 @@
 ```toml
 # .env 또는 Streamlit Cloud Settings -> Secrets
 NVIDIA_API_KEY = "nvapi-..."
+
+# Qdrant Cloud 연동 시 추가 (미설정 시 Qdrant :memory: 모드로 자동 실행)
+QDRANT_URL = "https://xxxxxxxx-xxxx.aws.cloud.qdrant.io"
+QDRANT_API_KEY = "your-qdrant-api-key"
+QDRANT_COLLECTION = "sales_policy_chunks"
 
 # Neo4j AuraDB Free 연동 시 추가 (미설정 시 인메모리 지식 그래프로 자동 작동)
 NEO4J_URI = "neo4j+s://xxxxxxxx.databases.neo4j.io"

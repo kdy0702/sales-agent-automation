@@ -15,6 +15,7 @@ streamlit run src/app.py
 ### 환경 변수 / Streamlit Secrets (선택)
 - `NVIDIA_API_KEY`: NVIDIA Build NIM Live AI (`nemotron-3.5-lightning-30b-a3b`) 및 2단계 RAG (`nemotron-3.5-embed-1b` + `nemotron-3.5-rerank-1b`) 활성화 (미설정 시 오프라인 규칙·TF-IDF 자동 폴백)
 - `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`: Neo4j AuraDB Free 실시간 지식 그래프 동기화 (미설정 시 인메모리 지식 그래프 자동 폴백)
+- `QDRANT_URL`, `QDRANT_API_KEY` *(선택)*: Qdrant Cloud 벡터 DB 연동 (미설정 시 내장 Qdrant `:memory:` 하이브리드 모드로 자동 실행)
 
 ---
 
@@ -33,9 +34,10 @@ streamlit run src/app.py
   • 3중 저성과 탐지 (목표 미달 <80% / 할인 수익성 악화 / 전월 대비 급락 <=-15%)
   • 기준 마감월 듀얼 뷰, 매출가중 할인율, 주·고객군·최대 적자 주문 드릴다운, What-If 시뮬레이터
         │
-        ├──► [M3-RAG & Graph: src/rag.py + src/graph_rag.py]
-        │      • 2단계 NVIDIA RAG (사내 조직문화·할인규정·플레이북·즉석 Q4 지침)
-        │      • Neo4j Hybrid GraphRAG: OVERRIDES 규정 우선순위, 다중 홉 적자, CO_PURCHASED_WITH 실측 번들
+        ├──► [M3-RAG & Graph: src/rag.py + src/vector_store.py + src/graph_rag.py]
+        │      • PDF/MD 정책 수집(pdfplumber [p.N] 청킹) + rapidfuzz 한/영 엔티티 정합
+        │      • 2단계 NVIDIA RAG + Qdrant(Cloud/:memory:) entity_ids → Neo4j Hybrid GraphRAG
+        │      • OVERRIDES 규정 우선순위, 다중 홉 적자, CO_PURCHASED_WITH 실측 번들
         │
         ├──► [M3: src/agent.py] ──► outputs/strategy_plan.json
         │      • NVIDIA NIM (Live AI) ↔ 오프라인 규칙 기반 폴백
@@ -66,7 +68,7 @@ streamlit run src/app.py
 | **사내 정책·조직문화 KB** | [knowledge_base/](knowledge_base/), [demo_files/](demo_files/) | 조직문화 3원칙, 할인 상한 규정, 권역 플레이북, 턴어라운드 사례, Q4 시연 지침 |
 | **Claude Code 워크플로** | [.claude/commands/](.claude/commands/) | `validate-sales`, `analyze-sales`, `propose-strategy`, `generate-report` |
 | **M1~M2 코어 코드** | [src/ingestion.py](src/ingestion.py), [src/analytics.py](src/analytics.py), [scripts/generate_targets.py](scripts/generate_targets.py), [scripts/split_monthly_erp.py](scripts/split_monthly_erp.py) | 인코딩 폴백 검증, 월별 누적 병합, 목표치 생성, 3중 저성과·드릴다운·What-If |
-| **M3 에이전트·RAG·Neo4j** | [src/agent.py](src/agent.py), [src/rag.py](src/rag.py), [src/graph_rag.py](src/graph_rag.py) | Pre-LLM 2단계 NVIDIA RAG, Neo4j Knowledge Graph/GraphRAG, `verify_grounding` |
+| **M3 에이전트·RAG·Neo4j** | [src/agent.py](src/agent.py), [src/rag.py](src/rag.py), [src/vector_store.py](src/vector_store.py), [src/graph_rag.py](src/graph_rag.py) | PDF/MD RAG, Qdrant+Neo4j `entity_ids` Hybrid GraphRAG, `rapidfuzz` 엔티티 정합, `verify_grounding` |
 | **M4 보고서·대시보드** | [src/report_generator.py](src/report_generator.py), [src/app.py](src/app.py) | HTML/PDF(SVG·벡터 차트) 보고서, Streamlit 5-Tab 대시보드 |
 | **통합 파이프라인·폴더 감시** | [src/pipeline.py](src/pipeline.py), [scripts/watch_inbox.py](scripts/watch_inbox.py) | `run_full_pipeline` 원클릭 실행, `inbox/` 감시 데몬 |
 | **자동화 테스트 & 벤치마크** | [tests/test_pipeline.py](tests/test_pipeline.py), [tests/test_agent_and_report.py](tests/test_agent_and_report.py), [tests/test_automation.py](tests/test_automation.py), [tests/test_monthly_and_rag.py](tests/test_monthly_and_rag.py), [tests/test_p0_p3_upgrades.py](tests/test_p0_p3_upgrades.py), [tests/test_graph_rag_and_docs.py](tests/test_graph_rag_and_docs.py) | M1~M4·RAG·Neo4j·보고서 레이아웃 전체 회귀 테스트 |
