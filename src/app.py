@@ -36,6 +36,7 @@ from src.analytics import (
     compute_monthly_closing_view,
     simulate_discount_cap_impact,
 )
+from src.chatbot import SALES_REP_QUICK_QUESTIONS, answer_sales_rep_question
 from src.graph_rag import (
     build_plotly_knowledge_graph,
     build_sales_knowledge_graph,
@@ -807,6 +808,7 @@ def _clear_loaded_data() -> None:
         "analysis_view_mode",
         "selected_closing_month",
         "tab2_scope",
+        "sales_chat_messages",
     ):
         st.session_state.pop(key, None)
 
@@ -1329,7 +1331,7 @@ def main() -> None:
             f"거래 항목 <strong>{len(filtered_sales):,}건</strong></div>",
             unsafe_allow_html=True,
         )
-        with st.expander("사내 정책 · 조직문화 문서 (.md / .txt / .pdf)", expanded=False):
+        with st.expander("사내 규정 · 영업 아카이브 문서 (.md / .txt / .pdf)", expanded=False):
             builtin_kb_files = (
                 sorted(
                     p.name
@@ -1340,7 +1342,10 @@ def main() -> None:
                 else []
             )
             if builtin_kb_files:
-                st.caption("기본 반영 사내 문서: " + ", ".join(builtin_kb_files))
+                st.caption(
+                    f"기본 반영 사내 아카이브 ({len(builtin_kb_files)}종): "
+                    + ", ".join(builtin_kb_files)
+                )
             uploaded_policies = st.file_uploader(
                 "추가 정책/조직문화 문서 업로드 (예: q4_profit_guideline.md / .pdf)",
                 type=["md", "txt", "pdf"],
@@ -1363,25 +1368,37 @@ def main() -> None:
                 names_joined = ", ".join(name for name, _ in extra_policy_docs)
                 st.caption(f"추가 반영 문서({len(extra_policy_docs)}건): {names_joined}")
 
-        st.subheader("AI 전략 · 보고서 실행")
+        st.subheader("영업 전략 · 보고서 실행")
         has_api_key = bool(
             get_api_key("NVIDIA_API_KEY")
             or get_api_key("ANTHROPIC_API_KEY")
             or get_api_key("GEMINI_API_KEY")
         )
-        force_offline = st.checkbox(
-            "규칙 기반 오프라인 모드 사용",
-            value=not has_api_key,
-            help="외부 API 키가 없는 환경에서는 자동으로 오프라인 규칙 기반 분석이 실행됩니다.",
-        )
-        run_strategy_btn = st.button("AI 전략 재분석", use_container_width=True)
+        run_strategy_btn = st.button("영업 전략 재분석", use_container_width=True)
         run_report_btn = st.button("임원 보고서 재생성", use_container_width=True)
-        neo4j_ready = is_neo4j_configured()
-        sync_neo4j_btn = st.button(
-            "Neo4j AuraDB 그래프 동기화" if neo4j_ready else "지식 그래프 새로고침",
-            use_container_width=True,
-            help="NEO4J_URI/PASSWORD 설정 시 AuraDB로 동기화하고, 미설정 시 인메모리 지식 그래프로 분석합니다.",
+
+        st.markdown("---")
+        admin_mode = st.toggle(
+            "🔧 관리자 · 시스템 진단 보기",
+            value=False,
+            key="admin_diagnostic_mode",
+            help="개발·아키텍처 진단용(지식 그래프·벡터/LLM 엔진 상태) 화면을 표시합니다.",
         )
+        neo4j_ready = is_neo4j_configured()
+        if admin_mode:
+            force_offline = st.checkbox(
+                "규칙 기반 오프라인 모드 사용",
+                value=not has_api_key,
+                help="외부 API 키가 없는 환경에서는 자동으로 오프라인 규칙 기반 분석이 실행됩니다.",
+            )
+            sync_neo4j_btn = st.button(
+                "Neo4j AuraDB 그래프 동기화" if neo4j_ready else "지식 그래프 새로고침",
+                use_container_width=True,
+                help="NEO4J_URI/PASSWORD 설정 시 AuraDB로 동기화하고, 미설정 시 인메모리 지식 그래프로 분석합니다.",
+            )
+        else:
+            force_offline = not has_api_key
+            sync_neo4j_btn = False
 
     filter_sig = (
         source_label,
@@ -1441,7 +1458,7 @@ def main() -> None:
 
     def _run_and_record_strategy(prev_plan: StrategyPlan | None) -> StrategyPlan:
         t0 = time.perf_counter()
-        with st.spinner("NVIDIA NIM + 2단계 RAG + 지식 그래프로 사내 정책과 실적을 교차 분석 중입니다..."):
+        with st.spinner("사내 규정·과거 사례와 실적 데이터를 교차 검증 중입니다..."):
             new_plan = generate_strategy_plan(
                 summary=summary,
                 output_path=None,
@@ -1624,17 +1641,28 @@ def main() -> None:
     st_col, ref_col = st.columns([5.2, 1.3], vertical_alignment="center")
     with st_col:
         if live_status:
-            st.markdown(
-                f"<div class='status-strip'>"
-                f"<strong>최근 분석 시각:</strong> {html.escape(str(live_status['run_at_kst']))} · "
-                f"<strong>분석 데이터:</strong> {html.escape(str(live_status['source_label']))} · "
-                f"<strong>소요 시간:</strong> {html.escape(str(live_status['elapsed_sec']))}초 · "
-                f"<strong>엔진:</strong> {html.escape(str(live_status['engine_mode']))} · "
-                f"<strong>검증:</strong> {html.escape(str(live_status['verified']))}"
-                "</div>",
-                unsafe_allow_html=True,
-            )
-        if pipeline_status:
+            if admin_mode:
+                st.markdown(
+                    f"<div class='status-strip'>"
+                    f"<strong>최근 분석 시각:</strong> {html.escape(str(live_status['run_at_kst']))} · "
+                    f"<strong>분석 데이터:</strong> {html.escape(str(live_status['source_label']))} · "
+                    f"<strong>소요 시간:</strong> {html.escape(str(live_status['elapsed_sec']))}초 · "
+                    f"<strong>엔진:</strong> {html.escape(str(live_status['engine_mode']))} · "
+                    f"<strong>검증:</strong> {html.escape(str(live_status['verified']))}"
+                    "</div>",
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.markdown(
+                    f"<div class='status-strip'>"
+                    f"<strong>최근 분석 시각:</strong> {html.escape(str(live_status['run_at_kst']))} · "
+                    f"<strong>분석 데이터:</strong> {html.escape(str(live_status['source_label']))} · "
+                    f"<strong>소요 시간:</strong> {html.escape(str(live_status['elapsed_sec']))}초 · "
+                    f"<strong>검증:</strong> 수치·사내내규 준수 ({html.escape(str(live_status['verified']))})"
+                    "</div>",
+                    unsafe_allow_html=True,
+                )
+        if admin_mode and pipeline_status:
             p_kst = format_kst_timestamp(pipeline_status.get("last_run_at"))
             p_file = pipeline_status.get("source_file", "기본 파일")
             st.caption(f"📁 폴더 감시 자동 실행(inbox) 최근 이력: {p_kst} · {p_file}")
@@ -1681,16 +1709,20 @@ def main() -> None:
                 f"({len(available_months)}개월 · 월평균 매출 **${summary['overall_kpi'].get('monthly_avg_sales', 0.0):,.0f}**)"
             )
 
-    # Main 5 Tabs (100% Korean)
-    tab1, tab2, tab3, tab4, tab5 = st.tabs(
-        [
-            "1. 경영진 요약",
-            "2. 저성과·할인 리스크 진단",
-            "3. AI 영업 전략 & 실행 과제",
-            "4. 임원 보고서 미리보기",
-            "5. 지식 그래프 · 번들 탐색 (Neo4j)",
-        ]
-    )
+    # Main Tabs: Clean 5-Tab Sales-Rep View (+ optional 6th Admin Diagnostics tab)
+    tab_titles = [
+        "1. 경영진 요약",
+        "2. 저성과·할인 리스크 진단",
+        "3. 사내 규정 기반 영업 전략",
+        "4. 임원 보고서 미리보기",
+        "5. 세일즈 어시스턴트 (챗봇)",
+    ]
+    if admin_mode:
+        tab_titles.append("6. 아키텍처 · 지식 그래프 (관리자)")
+
+    tabs = st.tabs(tab_titles)
+    tab1, tab2, tab3, tab4, tab5 = tabs[:5]
+    tab_admin = tabs[5] if admin_mode and len(tabs) > 5 else None
 
     kpi = summary["overall_kpi"]
     counts = summary["underperforming_segments"]["summary_counts"]
@@ -2184,65 +2216,78 @@ def main() -> None:
         )
 
     with tab3:
-        engine_label = strategy_plan.engine_mode or ko_execution_mode(
-            strategy_plan.execution_mode
-        )
-        is_live_ai = strategy_plan.execution_mode != "offline_rule_based"
-        engine_pill = (
-            f"<span class='pill pill-live'>⚡ {html.escape(engine_label)}</span>"
-            if is_live_ai
-            else f"<span class='pill pill-demo'>⚙️ {html.escape(engine_label)}</span>"
-        )
-        rag_label_map = {
-            "nvidia_embed_rerank": "2단계 NVIDIA RAG (임베딩 + 리랭킹)",
-            "nvidia_embed": "NVIDIA 임베딩 정책 검색",
-            "keyword_tfidf": "사내 정책 키워드/TF-IDF 검색",
-            "qdrant_nvidia_rerank": "Qdrant + 2단계 NVIDIA Hybrid GraphRAG",
-            "qdrant_nvidia_embed": "Qdrant + NVIDIA 임베딩 검색",
-            "qdrant_local_vector": "Qdrant 벡터 + 지식 그래프 검색",
-        }
-        rag_label = rag_label_map.get(strategy_plan.rag_mode, strategy_plan.rag_mode)
-        vec_mode = getattr(strategy_plan, "vector_store_mode", None) or get_active_vector_store_mode()
-        vec_badge = (
-            "<span class='pill pill-ok'>🟣 Qdrant Cloud</span>"
-            if vec_mode == "qdrant_cloud"
-            else (
-                "<span class='pill pill-live'>🟣 Qdrant 벡터 연동</span>"
-                if vec_mode == "qdrant_memory"
+        if admin_mode:
+            engine_label = strategy_plan.engine_mode or ko_execution_mode(
+                strategy_plan.execution_mode
+            )
+            is_live_ai = strategy_plan.execution_mode != "offline_rule_based"
+            engine_pill = (
+                f"<span class='pill pill-live'>⚡ {html.escape(engine_label)}</span>"
+                if is_live_ai
+                else f"<span class='pill pill-demo'>⚙️ {html.escape(engine_label)}</span>"
+            )
+            rag_label_map = {
+                "nvidia_embed_rerank": "2단계 NVIDIA RAG (임베딩 + 리랭킹)",
+                "nvidia_embed": "NVIDIA 임베딩 정책 검색",
+                "keyword_tfidf": "사내 정책 키워드/TF-IDF 검색",
+                "qdrant_nvidia_rerank": "Qdrant + 2단계 NVIDIA Hybrid GraphRAG",
+                "qdrant_nvidia_embed": "Qdrant + NVIDIA 임베딩 검색",
+                "qdrant_local_vector": "Qdrant 벡터 + 지식 그래프 검색",
+            }
+            rag_label = rag_label_map.get(strategy_plan.rag_mode, strategy_plan.rag_mode)
+            vec_mode = getattr(strategy_plan, "vector_store_mode", None) or get_active_vector_store_mode()
+            vec_badge = (
+                "<span class='pill pill-ok'>🟣 Qdrant Cloud</span>"
+                if vec_mode == "qdrant_cloud"
+                else (
+                    "<span class='pill pill-live'>🟣 Qdrant 벡터 연동</span>"
+                    if vec_mode == "qdrant_memory"
+                    else ""
+                )
+            )
+            tech_pills = (
+                f"{engine_pill}"
+                f"<span class='pill pill-live'>📚 {html.escape(rag_label)}</span>{vec_badge}"
+            )
+            model_info = (
+                f" · <strong>모델:</strong> <code>{html.escape(strategy_plan.model_name)}</code>"
+                if strategy_plan.model_name
                 else ""
             )
-        )
-        rag_pill = f"<span class='pill pill-live'>📚 {html.escape(rag_label)}</span>{vec_badge}"
-        model_info = (
-            f" · <strong>모델:</strong> <code>{html.escape(strategy_plan.model_name)}</code>"
-            if strategy_plan.model_name
-            else ""
+        else:
+            tech_pills = "<span class='pill pill-live'>📚 사내 내규 · 문화 · 사례 아카이브 준수</span>"
+            model_info = ""
+
+        policy_ok_pill = (
+            "<span class='pill pill-ok'>✓ 할인 상한 · 내규 준수</span>"
+            if getattr(strategy_plan, "overall_policy_compliant", True)
+            else "<span class='pill pill-miss'>사내 규정 확인 필요</span>"
         )
         if strategy_plan.overall_grounding_verified:
             st.markdown(
                 f"<div class='status-strip' style='border-left-color:#059669;background:#ECFDF5;'>"
-                f"{engine_pill}{rag_pill}"
-                f"<span class='pill pill-ok'>수치 근거 검증 완료 ({strategy_plan.verified_count}/{strategy_plan.total_strategies})</span> "
-                f"모든 수치가 파이썬 정밀 집계 결과와 일치합니다.{model_info}"
+                f"{tech_pills}{policy_ok_pill}"
+                f"<span class='pill pill-ok'>✓ 실적 수치 검증 완료 ({strategy_plan.verified_count}/{strategy_plan.total_strategies})</span> "
+                f"모든 수치가 실제 집계 결과와 일치하며 사내 내규·성공사례를 기준으로 작성되었습니다.{model_info}"
                 "</div>",
                 unsafe_allow_html=True,
             )
         else:
             st.markdown(
                 f"<div class='status-strip' style='border-left-color:#D97706;background:#FFFBEB;'>"
-                f"{engine_pill}{rag_pill}"
+                f"{tech_pills}{policy_ok_pill}"
                 f"<span class='pill pill-miss'>수치 근거 확인 ({strategy_plan.verified_count}/{strategy_plan.total_strategies})</span> "
                 f"일부 전략의 수치 근거 재검증이 필요합니다.{model_info}"
                 "</div>",
                 unsafe_allow_html=True,
             )
 
-        if strategy_plan.fallback_reason:
+        if admin_mode and strategy_plan.fallback_reason:
             st.caption(f"ℹ️ Live AI 폴백 안내: {strategy_plan.fallback_reason}")
 
         if st.session_state.get("strategy_filter_signature") != filter_sig:
             st.info(
-                "조회 필터가 변경되었습니다. 현재 필터 구간에 맞춘 새 전략을 보려면 사이드바의 [AI 전략 재분석] 버튼을 눌러주세요."
+                "조회 필터가 변경되었습니다. 현재 필터 구간에 맞춘 새 전략을 보려면 사이드바의 [영업 전략 재분석] 버튼을 눌러주세요."
             )
 
         diff_notes = st.session_state.get("policy_diff_notes") or []
@@ -2280,12 +2325,14 @@ def main() -> None:
                 f"<span class='pill pill-live' style='margin-top:6px;'>근거 정책: {html.escape(ref)}</span>"
                 for ref in (item.policy_references or [])
             )
-            details_lines = "<br/>".join(
-                html.escape(d) for d in (item.grounding_details or [])
-            )
+            combined_details = [
+                *(item.grounding_details or []),
+                *(getattr(item, "policy_compliance_notes", None) or []),
+            ]
+            details_lines = "<br/>".join(html.escape(d) for d in combined_details)
             details_html = (
                 f"<details style='margin-top:6px;font-size:0.78rem;color:#475569;'>"
-                f"<summary style='cursor:pointer;font-weight:600;'>수치 검증 상세 보기</summary>"
+                f"<summary style='cursor:pointer;font-weight:600;'>수치 · 사내 규정 검증 상세 보기</summary>"
                 f"<div style='padding:4px 8px;background:#F8FAFC;border-radius:6px;margin-top:4px;'>{details_lines}</div>"
                 "</details>"
                 if details_lines
@@ -2351,187 +2398,308 @@ def main() -> None:
             st.info("사이드바의 '임원 보고서 재생성' 버튼을 눌러 보고서를 생성하세요.")
 
     with tab5:
-        is_neo4j_live = graph_data.get("graph_mode") == "neo4j_live"
-        graph_badge = (
-            "<span class='pill pill-live'>🟢 Neo4j AuraDB (Live GraphRAG)</span>"
-            if is_neo4j_live
-            else "<span class='pill pill-demo'>🧠 인메모리 지식 그래프 (Neo4j 폴백 모드)</span>"
-        )
-        vec_mode_tab5 = get_active_vector_store_mode()
-        qdrant_badge = (
-            "<span class='pill pill-live'>🟣 Qdrant Cloud</span>"
-            if vec_mode_tab5 == "qdrant_cloud"
-            else (
-                "<span class='pill pill-live'>🟣 Qdrant In-Memory (Hybrid)</span>"
-                if vec_mode_tab5 == "qdrant_memory"
-                else "<span class='pill pill-demo'>⚙️ 로컬 벡터 폴백</span>"
-            )
-        )
+        st.subheader("💬 세일즈 어시스턴트 — 사내 규정 · 영업 노하우 검색 챗봇")
         st.markdown(
-            f"<div class='status-strip'>"
-            f"{graph_badge}{qdrant_badge}"
-            f"<span class='pill pill-ok'>노드 {graph_data.get('node_count', 0)}개 · 관계 {graph_data.get('edge_count', 0)}개</span> "
-            f"다중 홉 적자 원인(권역→주→품목) · 정책 우선순위(OVERRIDES) · 실측 공동구매 번들(CO_PURCHASED_WITH)을 분석합니다."
+            "<div class='status-strip' style='border-left-color:#1D4ED8;'>"
+            "<span class='pill pill-live'>사내 영업 아카이브 8종 기반</span> "
+            "<span class='pill pill-ok'>임의 답변 차단 (내규·실측 근거만 답변)</span> "
+            "현장에서 <strong>할인 상한, 예외 승인 절차, 추천 번들, 가격 저항 멘트, 권역별 실적</strong>을 바로 물어보세요."
             "</div>",
             unsafe_allow_html=True,
         )
-        if graph_data.get("neo4j_note"):
-            st.caption(f"ℹ️ Neo4j 상태: {graph_data['neo4j_note']}")
-        elif not graph_data.get("neo4j_configured"):
-            with st.expander("Neo4j AuraDB Free 실시간 DB 연동 가이드 (선택)", expanded=False):
-                st.markdown(
-                    "1. [Neo4j AuraDB Free](https://console.neo4j.io/)에서 무료 인스턴스 생성\n"
-                    "2. `.env` 또는 Streamlit Cloud **Secrets**에 아래 3개 키 등록:\n"
-                    "   ```toml\n"
-                    '   NEO4J_URI = "neo4j+s://xxxxxxxx.databases.neo4j.io"\n'
-                    '   NEO4J_USERNAME = "neo4j"\n'
-                    '   NEO4J_PASSWORD = "your-password"\n'
-                    "   ```\n"
-                    "3. 사이드바의 **Neo4j AuraDB 그래프 동기화** 버튼을 누르면 실측 거래·정책 그래프가 즉시 적재됩니다."
-                )
 
-        st.plotly_chart(
-            build_plotly_knowledge_graph(graph_data),
-            use_container_width=True,
-            config=PLOTLY_CONFIG,
-        )
+        if "sales_chat_messages" not in st.session_state:
+            st.session_state["sales_chat_messages"] = [
+                {
+                    "role": "assistant",
+                    "content": (
+                        "안녕하세요! 우리 회사 **사내 영업 내규·조직문화·플레이북·턴어라운드 사례**와 "
+                        "현재 조회 중인 **실측 매출 데이터**를 기준으로 안내해 드리는 세일즈 어시스턴트입니다.\n\n"
+                        "사내 문서에 없는 내용은 임의로 지어내지 않고 그대로 안내해 드립니다. 아래 추천 질문을 누르거나 직접 질문해 주세요."
+                    ),
+                    "citations": [],
+                    "evidence_snippets": [],
+                    "in_scope": True,
+                }
+            ]
 
-        g_col1, g_col2 = st.columns(2)
-        with g_col1:
-            st.subheader("정책 거버넌스 & 우선순위 (OVERRIDES)")
-            gov_rules = graph_data.get("policy_governance", {}).get("rules", [])
-            gov_df = pd.DataFrame(
-                [
-                    {
-                        "카테고리": r["category_ko"],
-                        "기본 상한": f"{r['base_cap_pct']:.0f}% ({r['base_doc']})",
-                        "최종 유효 상한": f"{r['effective_cap_pct']:.0f}% ({r['effective_doc']})",
-                        "우선적용 여부": "✅ OVERRIDES 적용" if r["overridden"] else "기본 규정",
-                    }
-                    for r in gov_rules
-                ]
+        q_row1 = st.columns([2.2, 2.2, 0.8])
+        clicked_quick_q: str | None = None
+        if q_row1[0].button(
+            f"📌 {SALES_REP_QUICK_QUESTIONS[0]}", use_container_width=True, key="qq_0"
+        ):
+            clicked_quick_q = SALES_REP_QUICK_QUESTIONS[0]
+        if q_row1[1].button(
+            f"📦 {SALES_REP_QUICK_QUESTIONS[1]}", use_container_width=True, key="qq_1"
+        ):
+            clicked_quick_q = SALES_REP_QUICK_QUESTIONS[1]
+        if q_row1[2].button("대화 초기화", use_container_width=True, key="qq_clear"):
+            st.session_state.pop("sales_chat_messages", None)
+            st.rerun()
+
+        q_row2 = st.columns([2.2, 2.2, 0.8])
+        if q_row2[0].button(
+            f"🗣️ {SALES_REP_QUICK_QUESTIONS[2]}", use_container_width=True, key="qq_2"
+        ):
+            clicked_quick_q = SALES_REP_QUICK_QUESTIONS[2]
+        if q_row2[1].button(
+            f"🛡️ {SALES_REP_QUICK_QUESTIONS[3]}", use_container_width=True, key="qq_3"
+        ):
+            clicked_quick_q = SALES_REP_QUICK_QUESTIONS[3]
+
+        st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+
+        for msg in st.session_state["sales_chat_messages"]:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+                if msg["role"] == "assistant":
+                    cites = msg.get("citations") or []
+                    if cites:
+                        cite_pills = "".join(
+                            f"<span class='pill pill-live'>📄 {html.escape(c)}</span>"
+                            for c in cites
+                        )
+                        st.markdown(
+                            f"<div style='margin-top:4px;'><strong>근거 문서:</strong> {cite_pills}</div>",
+                            unsafe_allow_html=True,
+                        )
+                    snippets = msg.get("evidence_snippets") or []
+                    if snippets:
+                        with st.expander("📖 참고한 사내 문서 원문 보기", expanded=False):
+                            for sn in snippets:
+                                st.markdown(f"**[{sn['citation']}]**")
+                                st.caption(sn["text"])
+                    if admin_mode and msg.get("retrieval_mode"):
+                        st.caption(
+                            f"[관리자 진단] retrieval={msg.get('retrieval_mode')} · "
+                            f"entities={msg.get('matched_entities') or []}"
+                        )
+
+        with st.form("sales_rep_chat_form", clear_on_submit=True):
+            c_in, c_btn = st.columns([5.2, 1.0], vertical_alignment="bottom")
+            typed_q = c_in.text_input(
+                "질문 입력",
+                placeholder="예: 중부 고객이 테이블 22% 할인 요구하는데 가능해? 승인 절차와 대안 번들 알려줘",
+                label_visibility="collapsed",
+                key="sales_rep_chat_text",
             )
-            st.dataframe(gov_df, use_container_width=True, hide_index=True)
+            submitted_q = c_btn.form_submit_button(
+                "질문하기", type="primary", use_container_width=True
+            )
 
-        with g_col2:
-            st.subheader("실측 기반 공동구매 번들 추천 (CO_PURCHASED_WITH)")
-            bundles = graph_data.get("bundle_recommendations", [])
-            if bundles:
-                bundle_df = pd.DataFrame(
+        active_question = clicked_quick_q or (
+            typed_q.strip() if submitted_q and typed_q.strip() else None
+        )
+        if active_question:
+            st.session_state["sales_chat_messages"].append(
+                {"role": "user", "content": active_question}
+            )
+            with st.spinner("사내 영업 아카이브와 실측 데이터를 확인 중입니다..."):
+                reply = answer_sales_rep_question(
+                    question=active_question,
+                    summary=summary,
+                    graph_data=graph_data,
+                    extra_policy_docs=extra_policy_docs,
+                    kb_dir=DEFAULT_KB_DIR,
+                    chat_history=st.session_state["sales_chat_messages"][:-1],
+                    offline=force_offline,
+                )
+            st.session_state["sales_chat_messages"].append(
+                {
+                    "role": "assistant",
+                    "content": reply["answer"],
+                    "citations": reply.get("citations", []),
+                    "evidence_snippets": reply.get("evidence_snippets", []),
+                    "in_scope": reply.get("in_scope", True),
+                    "retrieval_mode": reply.get("retrieval_mode", ""),
+                    "matched_entities": reply.get("matched_entities", []),
+                }
+            )
+            st.rerun()
+
+    if tab_admin is not None:
+        with tab_admin:
+            is_neo4j_live = graph_data.get("graph_mode") == "neo4j_live"
+            graph_badge = (
+                "<span class='pill pill-live'>🟢 Neo4j AuraDB (Live GraphRAG)</span>"
+                if is_neo4j_live
+                else "<span class='pill pill-demo'>🧠 인메모리 지식 그래프 (Neo4j 폴백 모드)</span>"
+            )
+            vec_mode_tab5 = get_active_vector_store_mode()
+            qdrant_badge = (
+                "<span class='pill pill-live'>🟣 Qdrant Cloud</span>"
+                if vec_mode_tab5 == "qdrant_cloud"
+                else (
+                    "<span class='pill pill-live'>🟣 Qdrant In-Memory (Hybrid)</span>"
+                    if vec_mode_tab5 == "qdrant_memory"
+                    else "<span class='pill pill-demo'>⚙️ 로컬 벡터 폴백</span>"
+                )
+            )
+            st.markdown(
+                f"<div class='status-strip'>"
+                f"{graph_badge}{qdrant_badge}"
+                f"<span class='pill pill-ok'>노드 {graph_data.get('node_count', 0)}개 · 관계 {graph_data.get('edge_count', 0)}개</span> "
+                f"다중 홉 적자 원인(권역→주→품목) · 정책 우선순위(OVERRIDES) · 실측 공동구매 번들(CO_PURCHASED_WITH)을 분석합니다."
+                "</div>",
+                unsafe_allow_html=True,
+            )
+            if graph_data.get("neo4j_note"):
+                st.caption(f"ℹ️ Neo4j 상태: {graph_data['neo4j_note']}")
+            elif not graph_data.get("neo4j_configured"):
+                with st.expander("Neo4j AuraDB Free 실시간 DB 연동 가이드 (선택)", expanded=False):
+                    st.markdown(
+                        "1. [Neo4j AuraDB Free](https://console.neo4j.io/)에서 무료 인스턴스 생성\n"
+                        "2. `.env` 또는 Streamlit Cloud **Secrets**에 아래 3개 키 등록:\n"
+                        "   ```toml\n"
+                        '   NEO4J_URI = "neo4j+s://xxxxxxxx.databases.neo4j.io"\n'
+                        '   NEO4J_USERNAME = "neo4j"\n'
+                        '   NEO4J_PASSWORD = "your-password"\n'
+                        "   ```\n"
+                        "3. 사이드바의 **Neo4j AuraDB 그래프 동기화** 버튼을 누르면 실측 거래·정책 그래프가 즉시 적재됩니다."
+                    )
+
+            st.plotly_chart(
+                build_plotly_knowledge_graph(graph_data),
+                use_container_width=True,
+                config=PLOTLY_CONFIG,
+            )
+
+            g_col1, g_col2 = st.columns(2)
+            with g_col1:
+                st.subheader("정책 거버넌스 & 우선순위 (OVERRIDES)")
+                gov_rules = graph_data.get("policy_governance", {}).get("rules", [])
+                gov_df = pd.DataFrame(
                     [
                         {
-                            "적자 품목": b["loss_sub_category_ko"],
-                            "흑자 번들 파트너": b["partner_sub_category_ko"],
-                            "동반 주문 건수": b["co_orders"],
-                            "파트너 누적 이익": f"+${b['partner_total_profit']:,.2f}",
-                            "주문당 평균 이익": f"+${b['partner_avg_profit']:,.2f}",
+                            "카테고리": r["category_ko"],
+                            "기본 상한": f"{r['base_cap_pct']:.0f}% ({r['base_doc']})",
+                            "최종 유효 상한": f"{r['effective_cap_pct']:.0f}% ({r['effective_doc']})",
+                            "우선적용 여부": "✅ OVERRIDES 적용" if r["overridden"] else "기본 규정",
                         }
-                        for b in bundles
+                        for r in gov_rules
                     ]
                 )
-                st.dataframe(bundle_df, use_container_width=True, hide_index=True)
-            else:
-                st.info("현재 필터 구간에서 공동구매 흑자 번들 조합이 탐지되지 않았습니다.")
+                st.dataframe(gov_df, use_container_width=True, hide_index=True)
 
-        st.subheader("다중 홉 적자 원인 경로 (권역 → 주(State) → 세부 품목)")
-        rc_paths = graph_data.get("root_cause_paths", [])
-        if rc_paths:
-            rc_df = pd.DataFrame(
-                [
-                    {
-                        "권역": p["region_ko"],
-                        "주(State)": p["state"],
-                        "카테고리": p["category_ko"],
-                        "적자 세부 품목": p["sub_category_ko"],
-                        "매출액 ($)": f"${p['sales']:,.2f}",
-                        "영업이익 ($)": f"-${abs(p['profit']):,.2f}" if p["profit"] < 0 else f"${p['profit']:,.2f}",
-                        "평균 할인율": f"{p['avg_discount_pct']:.1f}%",
-                        "주문 건수": p["order_count"],
-                    }
-                    for p in rc_paths
-                ]
-            )
-            st.dataframe(rc_df, use_container_width=True, hide_index=True)
+            with g_col2:
+                st.subheader("실측 기반 공동구매 번들 추천 (CO_PURCHASED_WITH)")
+                bundles = graph_data.get("bundle_recommendations", [])
+                if bundles:
+                    bundle_df = pd.DataFrame(
+                        [
+                            {
+                                "적자 품목": b["loss_sub_category_ko"],
+                                "흑자 번들 파트너": b["partner_sub_category_ko"],
+                                "동반 주문 건수": b["co_orders"],
+                                "파트너 누적 이익": f"+${b['partner_total_profit']:,.2f}",
+                                "주문당 평균 이익": f"+${b['partner_avg_profit']:,.2f}",
+                            }
+                            for b in bundles
+                        ]
+                    )
+                    st.dataframe(bundle_df, use_container_width=True, hide_index=True)
+                else:
+                    st.info("현재 필터 구간에서 공동구매 흑자 번들 조합이 탐지되지 않았습니다.")
 
-        st.markdown("---")
-        st.subheader("🔍 하이브리드 GraphRAG 탐색기 (Qdrant → entity_ids → Neo4j)")
-        st.caption(
-            "질문을 입력하면 rapidfuzz로 한/영 엔티티를 정규화하고, Qdrant에서 사내 규정(.md/.pdf)을 검색한 뒤 "
-            "payload의 entity_ids로 Neo4j/지식 그래프의 1-Hop 관계(적자 경로·할인 상한·번들)를 즉시 확장합니다."
-        )
-        hq_col1, hq_col2 = st.columns([4.2, 1.0], vertical_alignment="bottom")
-        hybrid_query = hq_col1.text_input(
-            "검색 질의 (한글/영문/약어 모두 지원)",
-            value="중부 테이블류 할인 상한 및 가구 번들 전략",
-            key="tab5_hybrid_query",
-        )
-        run_hybrid_btn = hq_col2.button(
-            "하이브리드 검색", type="primary", use_container_width=True, key="tab5_hybrid_btn"
-        )
-        if hybrid_query.strip() and (
-            run_hybrid_btn or "tab5_last_hybrid_res" not in st.session_state
-        ):
-            st.session_state["tab5_last_hybrid_res"] = hybrid_search_policy_and_graph(
-                query=hybrid_query.strip(),
-                kb_dir=DEFAULT_KB_DIR,
-                extra_docs=extra_policy_docs,
-                graph_data=graph_data,
-                top_k=3,
-                offline=force_offline,
-                use_neo4j=True,
-            )
-
-        hybrid_res = st.session_state.get("tab5_last_hybrid_res")
-        if hybrid_res:
-            entity_tags = hybrid_res.get("matched_entity_ids") or []
-            if entity_tags:
-                badges_str = "".join(
-                    f"<span class='pill pill-live'>{html.escape(eid)}</span>"
-                    for eid in entity_tags
+            st.subheader("다중 홉 적자 원인 경로 (권역 → 주(State) → 세부 품목)")
+            rc_paths = graph_data.get("root_cause_paths", [])
+            if rc_paths:
+                rc_df = pd.DataFrame(
+                    [
+                        {
+                            "권역": p["region_ko"],
+                            "주(State)": p["state"],
+                            "카테고리": p["category_ko"],
+                            "적자 세부 품목": p["sub_category_ko"],
+                            "매출액 ($)": f"${p['sales']:,.2f}",
+                            "영업이익 ($)": f"-${abs(p['profit']):,.2f}" if p["profit"] < 0 else f"${p['profit']:,.2f}",
+                            "평균 할인율": f"{p['avg_discount_pct']:.1f}%",
+                            "주문 건수": p["order_count"],
+                        }
+                        for p in rc_paths
+                    ]
                 )
-                st.markdown(
-                    f"<div style='margin:6px 0 10px 0;'><strong>rapidfuzz 정규화 엔티티:</strong> {badges_str} "
-                    f"<span class='pill pill-ok'>벡터: {html.escape(str(hybrid_res.get('vector_mode')))}</span>"
-                    f"<span class='pill pill-ok'>그래프: {html.escape(str(hybrid_res.get('graph_expansion_mode')))}</span></div>",
-                    unsafe_allow_html=True,
+                st.dataframe(rc_df, use_container_width=True, hide_index=True)
+
+            st.markdown("---")
+            st.subheader("🔍 하이브리드 GraphRAG 탐색기 (Qdrant → entity_ids → Neo4j)")
+            st.caption(
+                "질문을 입력하면 rapidfuzz로 한/영 엔티티를 정규화하고, Qdrant에서 사내 규정(.md/.pdf)을 검색한 뒤 "
+                "payload의 entity_ids로 Neo4j/지식 그래프의 1-Hop 관계(적자 경로·할인 상한·번들)를 즉시 확장합니다."
+            )
+            hq_col1, hq_col2 = st.columns([4.2, 1.0], vertical_alignment="bottom")
+            hybrid_query = hq_col1.text_input(
+                "검색 질의 (한글/영문/약어 모두 지원)",
+                value="중부 테이블류 할인 상한 및 가구 번들 전략",
+                key="tab5_hybrid_query",
+            )
+            run_hybrid_btn = hq_col2.button(
+                "하이브리드 검색", type="primary", use_container_width=True, key="tab5_hybrid_btn"
+            )
+            if hybrid_query.strip() and (
+                run_hybrid_btn or "tab5_last_hybrid_res" not in st.session_state
+            ):
+                st.session_state["tab5_last_hybrid_res"] = hybrid_search_policy_and_graph(
+                    query=hybrid_query.strip(),
+                    kb_dir=DEFAULT_KB_DIR,
+                    extra_docs=extra_policy_docs,
+                    graph_data=graph_data,
+                    top_k=3,
+                    offline=force_offline,
+                    use_neo4j=True,
                 )
 
-            hr_c1, hr_c2 = st.columns(2)
-            with hr_c1:
-                st.caption("1) Qdrant 유사 정책 청크 Top 3")
-                for ch in hybrid_res.get("chunks") or []:
-                    cite = format_policy_citation(ch)
-                    e_str = ", ".join(ch.entity_ids) if ch.entity_ids else "공통 지침"
+            hybrid_res = st.session_state.get("tab5_last_hybrid_res")
+            if hybrid_res:
+                entity_tags = hybrid_res.get("matched_entity_ids") or []
+                if entity_tags:
+                    badges_str = "".join(
+                        f"<span class='pill pill-live'>{html.escape(eid)}</span>"
+                        for eid in entity_tags
+                    )
                     st.markdown(
-                        f"<div class='strategy-card' style='padding:12px 14px;margin-bottom:8px;'>"
-                        f"<div style='font-weight:700;color:#0F2744;margin-bottom:4px;'>📄 {html.escape(cite)} "
-                        f"<span style='font-weight:500;color:#64748B;font-size:0.78rem;'>(score {ch.score})</span></div>"
-                        f"<div style='font-size:0.83rem;color:#334155;margin-bottom:6px;'>{html.escape(ch.text[:220])}...</div>"
-                        f"<div style='font-size:0.76rem;color:#1D4ED8;'><strong>entity_ids:</strong> {html.escape(e_str)}</div>"
-                        "</div>",
+                        f"<div style='margin:6px 0 10px 0;'><strong>rapidfuzz 정규화 엔티티:</strong> {badges_str} "
+                        f"<span class='pill pill-ok'>벡터: {html.escape(str(hybrid_res.get('vector_mode')))}</span>"
+                        f"<span class='pill pill-ok'>그래프: {html.escape(str(hybrid_res.get('graph_expansion_mode')))}</span></div>",
                         unsafe_allow_html=True,
                     )
-            with hr_c2:
-                st.caption("2) entity_ids 기반 Neo4j/지식 그래프 1-Hop 확장 결과")
-                g_facts = hybrid_res.get("graph_facts") or []
-                if g_facts:
-                    st.dataframe(
-                        pd.DataFrame(
-                            [
-                                {
-                                    "출발 노드": f["source"],
-                                    "관계": f["relation"],
-                                    "연결 노드": f["target"],
-                                    "근거 상세": f["detail"],
-                                }
-                                for f in g_facts
-                            ]
-                        ),
-                        use_container_width=True,
-                        hide_index=True,
-                    )
-                else:
-                    st.info("연결된 엔티티 관계가 없습니다.")
+
+                hr_c1, hr_c2 = st.columns(2)
+                with hr_c1:
+                    st.caption("1) Qdrant 유사 정책 청크 Top 3")
+                    for ch in hybrid_res.get("chunks") or []:
+                        cite = format_policy_citation(ch)
+                        e_str = ", ".join(ch.entity_ids) if ch.entity_ids else "공통 지침"
+                        st.markdown(
+                            f"<div class='strategy-card' style='padding:12px 14px;margin-bottom:8px;'>"
+                            f"<div style='font-weight:700;color:#0F2744;margin-bottom:4px;'>📄 {html.escape(cite)} "
+                            f"<span style='font-weight:500;color:#64748B;font-size:0.78rem;'>(score {ch.score})</span></div>"
+                            f"<div style='font-size:0.83rem;color:#334155;margin-bottom:6px;'>{html.escape(ch.text[:220])}...</div>"
+                            f"<div style='font-size:0.76rem;color:#1D4ED8;'><strong>entity_ids:</strong> {html.escape(e_str)}</div>"
+                            "</div>",
+                            unsafe_allow_html=True,
+                        )
+                with hr_c2:
+                    st.caption("2) entity_ids 기반 Neo4j/지식 그래프 1-Hop 확장 결과")
+                    g_facts = hybrid_res.get("graph_facts") or []
+                    if g_facts:
+                        st.dataframe(
+                            pd.DataFrame(
+                                [
+                                    {
+                                        "출발 노드": f["source"],
+                                        "관계": f["relation"],
+                                        "연결 노드": f["target"],
+                                        "근거 상세": f["detail"],
+                                    }
+                                    for f in g_facts
+                                ]
+                            ),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+                    else:
+                        st.info("연결된 엔티티 관계가 없습니다.")
 
 
 if __name__ == "__main__":

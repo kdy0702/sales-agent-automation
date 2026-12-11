@@ -27,6 +27,7 @@ DEFAULT_KB_DIR: Path = Path(__file__).resolve().parent.parent / "knowledge_base"
 
 # In-memory cache keyed by (doc_name, section_title, text) -> embedding vector
 _PASSAGE_EMBED_CACHE: dict[tuple[str, str, str], list[float]] = {}
+_DOC_CHUNKS_CACHE: dict[tuple[str, str], list["PolicyChunk"]] = {}
 
 _SYNONYM_GROUPS: tuple[tuple[str, ...], ...] = (
     ("furniture", "가구"),
@@ -194,6 +195,12 @@ def _get_nvidia_api_key() -> str:
 
 def _split_markdown_into_chunks(doc_name: str, content: str) -> list[PolicyChunk]:
     """Split a policy markdown/text/PDF-extracted document into page & entity-tagged PolicyChunks."""
+    content_hash = hashlib.md5(content.encode("utf-8", errors="replace")).hexdigest()
+    cache_key = (doc_name, content_hash)
+    cached = _DOC_CHUNKS_CACHE.get(cache_key)
+    if cached is not None:
+        return [c.model_copy() for c in cached]
+
     doc_id = sanitize_doc_id(doc_name)
     chunks: list[PolicyChunk] = []
     current_title = "개요"
@@ -247,6 +254,7 @@ def _split_markdown_into_chunks(doc_name: str, content: str) -> list[PolicyChunk
 
     if not chunks and content.strip():
         _emit_section("전체 규정", content.strip())
+    _DOC_CHUNKS_CACHE[cache_key] = [c.model_copy() for c in chunks]
     return chunks
 
 

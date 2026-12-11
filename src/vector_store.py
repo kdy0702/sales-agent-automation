@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
+import importlib.util
 import math
 import os
 from pathlib import Path
@@ -26,20 +28,28 @@ from src.rag import (
     sanitize_doc_id,
 )
 
-try:
-    from qdrant_client import QdrantClient
-    from qdrant_client.models import Distance, FieldCondition, Filter, MatchValue, PointStruct, VectorParams
-except ImportError:  # pragma: no cover - pure-Python fallback
-    QdrantClient = None  # type: ignore[assignment]
-    Distance = None  # type: ignore[assignment]
-    FieldCondition = None  # type: ignore[assignment]
-    Filter = None  # type: ignore[assignment]
-    MatchValue = None  # type: ignore[assignment]
-    PointStruct = None  # type: ignore[assignment]
-    VectorParams = None  # type: ignore[assignment]
-
 LOCAL_HASH_VECTOR_DIM: int = 256
 _MEMORY_STORE_CACHE: dict[tuple[str, int], "PolicyVectorStore"] = {}
+
+
+def _has_qdrant_client() -> bool:
+    """Check qdrant_client availability without eagerly loading grpcio C-threads."""
+    return importlib.util.find_spec("qdrant_client") is not None
+
+
+def _close_cached_stores() -> None:
+    """Ensure any cached Qdrant clients close cleanly before interpreter shutdown."""
+    for store in list(_MEMORY_STORE_CACHE.values()):
+        client = getattr(store, "client", None)
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+    _MEMORY_STORE_CACHE.clear()
+
+
+atexit.register(_close_cached_stores)
 
 
 def _load_dotenv_once() -> None:
@@ -93,10 +103,10 @@ def is_qdrant_cloud_configured() -> bool:
 
 
 def get_active_vector_store_mode() -> str:
-    """Inspect active Qdrant availability without performing network I/O."""
-    if is_qdrant_cloud_configured() and QdrantClient is not None:
+    """Inspect active Qdrant availability without performing network I/O or loading grpcio."""
+    if is_qdrant_cloud_configured() and _has_qdrant_client():
         return "qdrant_cloud"
-    if QdrantClient is not None:
+    if _has_qdrant_client():
         return "qdrant_memory"
     return "in_memory_fallback"
 
@@ -143,6 +153,11 @@ class PolicyVectorStore:
         self.client: Any = None
         self._fallback_rows: dict[str, tuple[list[float], dict[str, Any]]] = {}
 
+        try:
+            from qdrant_client import QdrantClient
+        except ImportError:  # pragma: no cover - pure-Python fallback
+            QdrantClient = None  # type: ignore[assignment]
+
         if QdrantClient is not None:
             if prefer_cloud and cfg.get("QDRANT_URL"):
                 try:
@@ -169,6 +184,8 @@ class PolicyVectorStore:
                 self.vector_mode = "in_memory_fallback"
 
     def _ensure_collection(self, client: Any) -> None:
+        from qdrant_client.models import Distance, VectorParams
+
         existing = {c.name for c in client.get_collections().collections}
         if self.collection_name not in existing:
             client.create_collection(
@@ -188,7 +205,9 @@ class PolicyVectorStore:
         if not chunks or len(chunks) != len(vectors):
             return 0
 
-        if self.client is not None and PointStruct is not None:
+        if self.client is not None:
+            from qdrant_client.models import PointStruct
+
             points: list[Any] = []
             for idx, (chunk, vec) in enumerate(zip(chunks, vectors)):
                 doc_id = chunk.doc_id or sanitize_doc_id(chunk.doc_name)
@@ -239,8 +258,10 @@ class PolicyVectorStore:
     ) -> list[PolicyChunk]:
         """Search Qdrant (or cosine fallback) and reconstruct PolicyChunks with entity_ids."""
         if self.client is not None:
+            from qdrant_client.models import FieldCondition, Filter, MatchValue
+
             q_filter = None
-            if doc_id_filter and Filter is not None and FieldCondition is not None and MatchValue is not None:
+            if doc_id_filter:
                 q_filter = Filter(
                     must=[
                         FieldCondition(

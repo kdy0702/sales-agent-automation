@@ -51,8 +51,8 @@
 | **M3-RAG (Policy Retrieval)** | `src/rag.py`, `src/localization.py` | PDF(`pdfplumber`)·MD/TXT 청킹(`[p.N]`), `rapidfuzz` 한/영 엔티티 정합, NVIDIA 2단계 임베딩·리랭킹, TF-IDF 폴백 | 원시 CSV 집계 변경 |
 | **M3-Vector (Qdrant Hybrid)** | `src/vector_store.py` | Qdrant Cloud / `:memory:` 벡터 저장, `entity_ids` + `doc_id` payload 저장, 1-Hop GraphRAG 결합 | LLM 기반 CSV 수치 추론 |
 | **M3-Graph (Knowledge Graph)** | `src/graph_rag.py` | `OVERRIDES` 규정 충돌 해소, `Region→State→SubCategory` 적자 경로, `CO_PURCHASED_WITH` 실측 번들 추출, Neo4j AuraDB `MERGE` 동기화 | 임의 번들 추측, DB 접속 실패 시 크래시 |
-| **M3 (Strategy Agent)** | `src/agent.py` | Pre-LLM RAG/Graph 바인딩, 듀얼 모드 전략 생성, Pydantic v2 검증, 한/영 `verify_grounding` | JSON 외 수치 추정·계산 변경 |
-| **M4 (Report & Dashboard)** | `src/report_generator.py`, `src/app.py` | HTML/PDF(SVG·벡터 차트), 세션 격리 5-Tab UI, 실시간 분석 상태 표시 | 공유 `outputs/` 웹 덮어쓰기, 임의 지표 재계산 |
+| **M3 (Strategy Agent)** | `src/agent.py` | Pre-LLM RAG/Graph 바인딩, 듀얼 모드 전략 생성, Pydantic v2 검증, 한/영 `verify_grounding` + 사내 내규 준수 검증(`verify_policy_compliance`) | JSON 외 수치 추정·계산 변경 |
+| **M4 (Report, Dashboard & Chatbot)** | `src/report_generator.py`, `src/app.py`, `src/chatbot.py` | HTML/PDF(SVG·벡터·한글 CID 폴백), 세일즈 팀원 5-Tab UI + 5번 탭 폐쇄형 내규 챗봇(관리자 토글 시 6번 그래프 탭) | 공유 `outputs/` 웹 덮어쓰기, 임의 규정 창작 |
 | **M5 (Orchestration & QA)** | `src/pipeline.py`, `scripts/*.py`, `tests/*.py` | CLI/폴더 감시 자동화, 벤치마크, `pytest -v` 회귀 검증 | 테스트 생략·수치 하드코딩 |
 
 ---

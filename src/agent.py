@@ -139,6 +139,8 @@ class StrategyItem(BaseModel):
     action_plan: ActionPlan
     cited_metrics: CitedMetrics
     policy_references: list[str] = Field(default_factory=list)
+    policy_compliant: bool = True
+    policy_compliance_notes: list[str] = Field(default_factory=list)
     grounding_verified: bool = False
     grounding_details: list[str] = Field(default_factory=list)
 
@@ -156,6 +158,7 @@ class StrategyPlan(BaseModel):
     prompt_version: str = "v3"
     source_summary_path: str
     overall_grounding_verified: bool
+    overall_policy_compliant: bool = True
     verified_count: int = Field(..., ge=0)
     total_strategies: int = Field(..., ge=0)
     executive_diagnosis: str
@@ -511,8 +514,8 @@ def build_v3_prompt(
         "2. target_segment에는 매칭된 구간명(예: '가구 > 테이블', '2017-12 | 중부 > 가구')을 반드시 포함하고, "
         "cited_metrics의 region/category/sub_category는 입력 JSON의 영문 키 그대로(없으면 null) 기입하세요.\n"
         "3. issue_type은 'Margin Erosion', 'Target Miss', 'MoM Drop' 중 하나만 사용하세요.\n"
-        "4. action_plan의 recommended_discount_cap_pct는 사내 지침 상한(예: 10~18%)을 준수하고, "
-        "expected_sales_recovery/expected_profit_recovery는 0 이상 숫자로 작성하세요.\n"
+        "4. action_plan의 recommended_discount_cap_pct는 사내 지침 상한(기본 가구 15%/사무용품 20%/IT 기기 18%, 특별 지침 발령 시 더 낮은 상한 우선 적용)을 절대 초과할 수 없으며, "
+        "모든 권장 실행 과제와 번들 조합·승인 절차는 반드시 아래 제공된 사내 아카이브 문서와 지식 그래프 실측 번들에 근거해 작성하세요(사내 규정에 없는 임의 제도·승인권자 창작 금지).\n"
         f"{policy_block}"
         f"5. 출력 JSON 구조 예시 (주석/설명 없이 순수 JSON 객체만 출력):\n"
         f"{json.dumps(json_template, ensure_ascii=False)}\n\n"
@@ -1127,6 +1130,86 @@ def _attach_policy_citations(
     return plan.model_copy(update={"strategies": updated_items, "rag_mode": rag_mode})
 
 
+def verify_policy_compliance(
+    plan: StrategyPlan,
+    graph_data: dict[str, Any] | None = None,
+    extra_policy_docs: Sequence[tuple[str, str]] | None = None,
+) -> StrategyPlan:
+    """Enforce company archive discount caps and non-empty policy backing on every strategy."""
+    effective_caps: dict[str, tuple[float, str]] = {
+        "Furniture": (15.0, "discount_policy.md · 제1조"),
+        "Office Supplies": (20.0, "discount_policy.md · 제2조"),
+        "Technology": (18.0, "discount_policy.md · 제3조"),
+    }
+
+    if graph_data:
+        for rule in graph_data.get("policy_governance", {}).get("rules", []):
+            cat = str(rule.get("category", ""))
+            eff_cap = rule.get("effective_cap_pct")
+            eff_doc = str(rule.get("effective_doc") or "")
+            if cat in effective_caps and eff_cap is not None:
+                if float(eff_cap) < effective_caps[cat][0]:
+                    effective_caps[cat] = (float(eff_cap), eff_doc)
+
+    for cat, (ov_cap, ov_doc) in extract_policy_discount_overrides(extra_policy_docs).items():
+        if cat in effective_caps and float(ov_cap) < effective_caps[cat][0]:
+            effective_caps[cat] = (float(ov_cap), ov_doc)
+
+    updated_items: list[StrategyItem] = []
+    for item in plan.strategies:
+        notes: list[str] = []
+        compliant = True
+        new_item = item
+
+        cat = normalize_entity_to_english(item.cited_metrics.category)
+        if cat and cat in effective_caps:
+            max_cap, cap_doc = effective_caps[cat]
+            proposed_cap = float(item.action_plan.recommended_discount_cap_pct)
+            if proposed_cap > max_cap + 0.01:
+                enforced_action = (
+                    f"[사내 규정 자동 보정 · {cap_doc}] {ko_category(cat)} 허용 상한 {max_cap:.1f}% 준수 "
+                    f"(초과 제안 {proposed_cap:.1f}% → {max_cap:.1f}% 조정)"
+                )
+                new_actions = [enforced_action, *item.action_plan.actions][:4]
+                new_ap = item.action_plan.model_copy(
+                    update={
+                        "recommended_discount_cap_pct": max_cap,
+                        "actions": new_actions,
+                    }
+                )
+                new_item = item.model_copy(update={"action_plan": new_ap})
+                notes.append(
+                    f"할인 상한 자동 보정: {ko_category(cat)} 유효 상한 {max_cap:.1f}% ({cap_doc}) 초과 방지"
+                )
+            else:
+                notes.append(
+                    f"{ko_category(cat)} 유효 할인 상한 {max_cap:.1f}% 준수 확인 ({cap_doc})"
+                )
+
+        if not new_item.policy_references:
+            compliant = False
+            notes.append("연결된 사내 아카이브 근거 문서가 없어 재확인이 필요합니다.")
+        else:
+            notes.append(f"사내 아카이브 근거 {len(new_item.policy_references)}건 검증 완료")
+
+        updated_items.append(
+            new_item.model_copy(
+                update={
+                    "policy_compliant": compliant,
+                    "policy_compliance_notes": notes,
+                }
+            )
+        )
+
+    all_compliant = bool(updated_items) and all(s.policy_compliant for s in updated_items)
+    return plan.model_copy(
+        update={
+            "strategies": updated_items,
+            "overall_policy_compliant": all_compliant,
+        }
+    )
+
+
 def compute_policy_strategy_diff(
     prev_plan: StrategyPlan | None,
     new_plan: StrategyPlan,
@@ -1311,12 +1394,17 @@ def generate_strategy_plan(
         summary_dict,
         policy_allowed_numbers=policy_allowed_numbers,
     )
-    final_plan = _attach_policy_citations(
+    cited_plan = _attach_policy_citations(
         verified_plan,
         kb_dir=kb_dir,
         extra_policy_docs=extra_policy_docs,
         offline=offline,
     ).model_copy(update={"vector_store_mode": active_vector_mode})
+    final_plan = verify_policy_compliance(
+        cited_plan,
+        graph_data=graph_data,
+        extra_policy_docs=extra_policy_docs,
+    )
 
     if output_path is not None:
         out_file = Path(output_path)
